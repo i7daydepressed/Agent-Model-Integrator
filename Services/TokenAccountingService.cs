@@ -1,16 +1,8 @@
-namespace Ami.Protocol;
+using Ami.Dto;
 
-internal enum CacheConvention {
-    SeparateFromInputAndTotal,
-    IncludedInInputAndTotal,
-    IncludedInTotalOnly
-}
+namespace Ami.Services;
 
-// исходные показания и результат пересчета имеют разные типы
-internal sealed record ProviderUsage(long Input, long Cached, long Output, long Total, long? Reasoning = null);
-internal sealed record ClientUsage(long Input, long Cached, long Output, long Total, long? Reasoning = null);
-
-internal static class TokenAccounting {
+internal static class TokenAccountingService {
     public static ClientUsage Normalize(ProviderUsage raw, CacheConvention convention) {
         if (raw.Input < 0 || raw.Cached < 0 || raw.Output < 0 || raw.Total < 0 ||
             raw.Reasoning is < 0 || raw.Reasoning > raw.Output) {

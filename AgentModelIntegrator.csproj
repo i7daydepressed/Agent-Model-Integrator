@@ -12,7 +12,18 @@
     <PublishRepositoryUrl>false</PublishRepositoryUrl>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="Program.cs;Api/*.cs;Configuration/*.cs;Codex/*.cs;Protocol/*.cs;Services/*.cs" />
+    <Compile Include="Program.cs" />
+    <Compile Include="Api/*.cs" />
+    <Compile Include="Clients/*.cs" />
+    <Compile Include="Codex/*.cs" />
+    <Compile Include="Configuration/*.cs" />
+    <Compile Include="Controllers/*.cs" />
+    <Compile Include="Dto/*.cs" />
+    <Compile Include="Exceptions/*.cs" />
+    <Compile Include="Mappers/*.cs" />
+    <Compile Include="Serialization/*.cs" />
+    <Compile Include="Services/*.cs" />
+    <Compile Include="Streaming/*.cs" />
     <Content Include="appsettings.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="Ami.Tests" />
   </ItemGroup>

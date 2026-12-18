@@ -1,16 +1,15 @@
 using System.Security.Cryptography;
 using System.Text;
 using Ami.Configuration;
-using Ami.Services;
+using Ami.Controllers;
 using Microsoft.AspNetCore.Http.Features;
 
 namespace Ami.Api;
 
-internal sealed class LocalEndpoints(
+internal sealed class LocalRouter(
     LocalAddress address,
-    byte[] catalog,
-    Gateway gateway,
-    CancellationToken stopping) {
+    ModelsController models,
+    ResponsesController responses) {
     private readonly byte[] prefix = Encoding.ASCII.GetBytes(address.Prefix);
 
     public async Task HandleAsync(HttpContext context) {
@@ -32,14 +31,12 @@ internal sealed class LocalEndpoints(
 
         string suffix = raw[prefix.Length..];
         if (HttpMethods.IsGet(request.Method) && suffix == "/health") {
-            await context.Response.WriteAsJsonAsync(new { ready = true }, context.RequestAborted);
+            await HealthController.GetAsync(context);
         } else if (HttpMethods.IsGet(request.Method) &&
                    (suffix == "/models" || suffix.StartsWith("/models?", StringComparison.Ordinal))) {
-            context.Response.ContentType = "application/json";
-            context.Response.ContentLength = catalog.Length;
-            await context.Response.Body.WriteAsync(catalog, context.RequestAborted);
+            await models.GetAsync(context);
         } else if (HttpMethods.IsPost(request.Method) && suffix == "/responses") {
-            await gateway.RespondAsync(context, stopping);
+            await responses.PostAsync(context);
         } else {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
         }

@@ -1,11 +1,15 @@
-using System.Buffers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Ami.Dto;
+using Ami.Exceptions;
+using Ami.Serialization;
 
-namespace Ami.Protocol;
+namespace Ami.Mappers;
 
-internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationToken cancellation) {
+internal sealed class ChatRequestMapper(
+    ChatAdapterOptions options,
+    CancellationToken cancellation) {
     private const int MaximumToolsBytes = 256 * 1024;
     private const int MaximumBodyBytes = 12 * 1024 * 1024;
     private const string SearchName = "tool_search";
@@ -28,13 +32,27 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
     private readonly Dictionary<string, string> expectedResults = new(StringComparer.Ordinal);
     private readonly HashSet<string> callIds = new(StringComparer.Ordinal);
     private readonly JsonArray messages = new();
-    private readonly LimitedToolBuffer toolBuffer = new();
+    private readonly LimitedToolBuffer toolBuffer = new(MaximumToolsBytes);
     private int toolsBytes = 2;
     private JsonArray? activeCalls;
     private bool receivingResults;
     private bool webSearchUnavailable;
 
-    public PreparedChatRequest Translate(JsonObject input) {
+    public static PreparedChatRequest Prepare(
+        JsonObject request,
+        ChatAdapterOptions options,
+        CancellationToken cancellation) {
+        try {
+            var translation = new ChatRequestMapper(options, cancellation);
+            return translation.Translate(request);
+        } catch (Exception exception) when (
+            exception is InvalidOperationException or JsonException
+            or ArgumentException or FormatException or OverflowException) {
+            throw new RequestValidationException("invalid_request");
+        }
+    }
+
+    private PreparedChatRequest Translate(JsonObject input) {
         cancellation.ThrowIfCancellationRequested();
         foreach ((string field, _) in input) {
             if (AdapterFields.Contains(field)) {
@@ -94,7 +112,7 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
                     ["function"] = new JsonObject { ["name"] = selectedTool }
                 };
         }
-        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(chat, ChatAdapter.Json);
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(chat, ChatJson.Options);
         if (payload.Length > MaximumBodyBytes) {
             throw new RequestValidationException("request_too_large");
         }
@@ -243,7 +261,7 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
             ValidateClientExecution(item);
             original = new ToolName(null, SearchName, Search: true);
             JsonObject parameters = item["arguments"]?.AsObject() ?? throw InvalidRequest();
-            arguments = parameters.ToJsonString(ChatAdapter.Json);
+            arguments = parameters.ToJsonString(ChatJson.Options);
         } else {
             original = new ToolName(OptionalString(item, "namespace"), ReadNonemptyString(item, "name"));
             ValidateName(original);
@@ -281,7 +299,7 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
         if (kind == "tool_search_output") {
             ValidateClientExecution(item);
             List<string> found = AddTools(ReadArray(item, "tools"), offeredByClient: false);
-            content = JsonSerializer.Serialize(found, ChatAdapter.Json);
+            content = JsonSerializer.Serialize(found, ChatJson.Options);
         } else {
             content = ReadText(item["output"]);
         }
@@ -387,7 +405,7 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
             int separator = definitions.Count == 0 ? 0 : 1;
             long minimumTextBytes = (long)Encoding.UTF8.GetByteCount(wireName) + descriptionBytes;
             if (minimumTextBytes > MaximumToolsBytes - toolsBytes - separator) {
-                throw ToolsLimit();
+                throw RequestValidationException.ToolsLimit();
             }
             var function = new JsonObject {
                 ["name"] = wireName,
@@ -396,8 +414,8 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
             };
             var tool = new JsonObject { ["type"] = "function", ["function"] = function };
             toolBuffer.Reset(MaximumToolsBytes - toolsBytes - separator);
-            using (var writer = new Utf8JsonWriter(toolBuffer, new JsonWriterOptions { Encoder = ChatAdapter.Json.Encoder })) {
-                tool.WriteTo(writer, ChatAdapter.Json);
+            using (var writer = new Utf8JsonWriter(toolBuffer, new JsonWriterOptions { Encoder = ChatJson.Options.Encoder })) {
+                tool.WriteTo(writer, ChatJson.Options);
                 writer.Flush();
             }
             toolsBytes += toolBuffer.WrittenCount + separator;
@@ -435,7 +453,7 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
     private static void CheckTextBudget(string? prefix, string text) {
         int prefixBytes = prefix is null ? 0 : Encoding.UTF8.GetByteCount(prefix);
         if (prefixBytes + (long)Encoding.UTF8.GetByteCount(text) > MaximumToolsBytes) {
-            throw ToolsLimit();
+            throw RequestValidationException.ToolsLimit();
         }
     }
 
@@ -458,43 +476,4 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
     private static JsonArray ReadArray(JsonNode item, string key) => item[key]?.AsArray() ?? throw InvalidRequest();
 
     private static RequestValidationException InvalidRequest() => new("invalid_request");
-
-    private static RequestValidationException ToolsLimit() => new("inline_tools_limit");
-
-    private sealed record LocalDefinition(string Description, JsonObject Schema);
-
-    private sealed class LimitedToolBuffer : IBufferWriter<byte> {
-        private readonly ArrayBufferWriter<byte> buffer = new();
-        private int limit;
-        public int WrittenCount => buffer.WrittenCount;
-
-        public void Reset(int maximumBytes) {
-            limit = maximumBytes;
-            buffer.ResetWrittenCount();
-        }
-
-        public void Advance(int count) {
-            if (count > limit - buffer.WrittenCount) {
-                throw ToolsLimit();
-            }
-            buffer.Advance(count);
-        }
-
-        public Memory<byte> GetMemory(int sizeHint = 0) {
-            CheckReservation(sizeHint);
-            return buffer.GetMemory(sizeHint);
-        }
-
-        public Span<byte> GetSpan(int sizeHint = 0) {
-            CheckReservation(sizeHint);
-            return buffer.GetSpan(sizeHint);
-        }
-
-        private void CheckReservation(int sizeHint) {
-            // сериализатор резервирует место с запасом на экранирование
-            if (sizeHint > 6 * MaximumToolsBytes + 4096 || limit <= buffer.WrittenCount) {
-                throw ToolsLimit();
-            }
-        }
-    }
 }

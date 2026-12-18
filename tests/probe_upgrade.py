@@ -11,6 +11,9 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools.package import FILES
+
 BASE = "8267fe55c5e3bbc86d953312a7370b62c6ddc048"
 OLD = (
     "compose.yaml",
@@ -120,20 +123,15 @@ def run(folder, length):
             "compose.yaml",
             "Dockerfile",
             ".dockerignore",
-            "Program.cs",
             "appsettings.json",
             "AgentModelIntegrator.csproj",
             "tools/upgrade.py",
             "tests/Ami.Tests.csproj",
-            "tests/UnitTests.cs",
+            *(path for path in FILES if path.endswith(".cs")),
         ):
             target = folder / relative
             target.parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / relative, target)
-        for source in ("Api", "Configuration", "Codex", "Protocol", "Services"):
-            (folder / source).mkdir()
-            for file in (ROOT / source).glob("*.cs"):
-                shutil.copyfile(file, folder / source / file.name)
 
         settings.write_bytes(saved + b"AMI_AUTO_COMPACT_TOKEN_LIMIT=258000\n")
         update("check", expect=1)

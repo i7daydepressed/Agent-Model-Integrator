@@ -154,6 +154,7 @@ class RequestObservation:
     local_result: bool
     second: bool
     summary: bool
+    has_checkpoint: bool
     resume_first: bool
     resume_second: bool
     child_marker: bool
@@ -205,6 +206,7 @@ def observe_request(request, request_bytes):
         ),
         second=b"AMI_CASE_SECOND" in histories,
         summary=b"summary" in histories.lower(),
+        has_checkpoint=b"AMI_CHECKPOINT_RETAINED" in histories,
         resume_first=b"AMI_CASE_RESUME_FIRST" in histories,
         resume_second=b"AMI_CASE_RESUME_SECOND" in histories,
         child_marker=b"AMI_CASE_CHILD" in histories,
@@ -892,7 +894,11 @@ def check_thresholds(app, env, server, stats, cases):
                 not rows[1].tool_count and rows[1].summary and not rows[1].second,
                 "app_compact_summary_shape",
             )
-        thresholds.append({"tokens": total, "provider_requests": count})
+        require(
+            all(not row.has_checkpoint for row in rows[:-1]) and rows[-1].has_checkpoint == (expected == 3),
+            f"app_compact_{total}_replacement",
+        )
+        thresholds.append({"tokens": total, "provider_requests": count, "checkpoint": rows[-1].has_checkpoint})
     return thresholds
 
 

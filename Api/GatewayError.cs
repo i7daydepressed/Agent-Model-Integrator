@@ -1,4 +1,4 @@
-using Ami.Protocol;
+using Ami.Exceptions;
 
 namespace Ami.Api;
 

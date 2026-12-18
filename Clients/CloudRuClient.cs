@@ -1,20 +1,20 @@
 using System.Net.Http.Headers;
 using System.Threading.RateLimiting;
 using Ami.Configuration;
-using Ami.Protocol;
+using Ami.Dto;
 
-namespace Ami.Services;
+namespace Ami.Clients;
 
-internal sealed class CloudRoute : IDisposable {
+internal sealed class CloudRuClient : IDisposable {
     private static readonly Uri Endpoint = new("https://foundation-models.api.cloud.ru/v1/chat/completions");
     private readonly HttpClient client;
 
     public ConcurrencyLimiter Places { get; }
     public ChatAdapterOptions Options { get; }
 
-    public CloudRoute(RouteSettings route, string key) {
+    public CloudRuClient(RouteSettings route, string key) {
         Options = new ChatAdapterOptions(route.Alias, route.ProviderModel, route.CacheConvention);
-        Places = CreateLimit(route.ParallelRequests, route.QueueLength);
+        Places = RequestLimits.Create(route.ParallelRequests, route.QueueLength);
         var transport = new SocketsHttpHandler {
             AllowAutoRedirect = false,
             UseCookies = false,
@@ -30,15 +30,6 @@ internal sealed class CloudRoute : IDisposable {
         client = new HttpClient(transport);
         client.Timeout = Timeout.InfiniteTimeSpan;
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
-    }
-
-    internal static ConcurrencyLimiter CreateLimit(int active, int waiting = 0) {
-        var options = new ConcurrencyLimiterOptions {
-            PermitLimit = active,
-            QueueLimit = waiting,
-            QueueProcessingOrder = QueueProcessingOrder.OldestFirst
-        };
-        return new ConcurrencyLimiter(options);
     }
 
     public async Task<HttpResponseMessage> SendAsync(byte[] payload, CancellationToken cancellation) {

@@ -1,10 +1,9 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Ami.Exceptions;
 
-namespace Ami.Protocol;
-
-internal sealed class JsonSizeException : JsonException;
+namespace Ami.Serialization;
 
 internal static class JsonInput {
     private static readonly JsonDocumentOptions Options = new() { MaxDepth = 64, AllowDuplicateProperties = false };

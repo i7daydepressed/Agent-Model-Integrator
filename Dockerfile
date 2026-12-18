@@ -5,15 +5,21 @@ COPY AgentModelIntegrator.csproj ./
 RUN --network=none dotnet restore --source /source
 COPY Program.cs appsettings.json ./
 COPY Api/*.cs Api/
-COPY Configuration/*.cs Configuration/
+COPY Clients/*.cs Clients/
 COPY Codex/*.cs Codex/
-COPY Protocol/*.cs Protocol/
+COPY Configuration/*.cs Configuration/
+COPY Controllers/*.cs Controllers/
+COPY Dto/*.cs Dto/
+COPY Exceptions/*.cs Exceptions/
+COPY Mappers/*.cs Mappers/
+COPY Serialization/*.cs Serialization/
 COPY Services/*.cs Services/
+COPY Streaming/*.cs Streaming/
 RUN --network=none dotnet publish -c Release --no-restore -o /publish \
     && install -d -m 0770 -o 65532 -g 65532 /state/ami
 
 FROM build AS checks
-COPY tests/Ami.Tests.csproj tests/UnitTests.cs tests/
+COPY tests/Ami.Tests.csproj tests/SingleByteStream.cs tests/UnitTests.cs tests/
 RUN --network=none dotnet restore tests/Ami.Tests.csproj --source /source \
     && dotnet run --project tests/Ami.Tests.csproj -c Release --no-restore
 

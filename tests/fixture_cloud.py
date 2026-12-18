@@ -35,7 +35,16 @@ def call_chunks(name, arguments, cid, index=0):
     return [dict(role="assistant", tool_calls=[first]), dict(tool_calls=[rest])]
 
 
+def content_of(message):
+    value = message["content"]
+    if isinstance(value, list):
+        return "\n".join(v["text"] for v in value)
+    return value
+
+
 def answer(messages, names, mode):
+    if mode in {"HIGH", "AUTO_HIGH"} and not names and "summary" in content_of(messages[-1]).lower():
+        return [dict(role="assistant", content="AMI_CHECKPOINT_RETAINED")], "stop"
     outputs = [item for item in messages if item["role"] == "tool"]
     if mode == "SMOKE_SEARCH":
         if any(row.get("tool_call_id") == "c2" and row.get("content") == "42" for row in outputs):
@@ -71,12 +80,6 @@ def answer(messages, names, mode):
         return [dict(role="assistant", content="MISSING_SPAWN")], "stop"
     if mode == "INTEGRITY":
         # сравниваем контрольную сумму каждого сообщения за пределами замера скорости
-        def content_of(message):
-            value = message["content"]
-            if isinstance(value, list):
-                return "\n".join(v["text"] for v in value)
-            return value
-
         pairs = [[message["role"], content_of(message)] for message in messages[:-1]]
         checksum = hashlib.sha256(wire(pairs)).hexdigest()
         valid = content_of(messages[-1]) == "AMI_CASE_INTEGRITY " + checksum

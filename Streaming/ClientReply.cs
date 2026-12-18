@@ -1,9 +1,10 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Ami.Dto;
+using Ami.Exceptions;
+using Ami.Serialization;
 
-namespace Ami.Protocol;
-
-internal sealed class ReplyWriteException(Exception inner) : IOException("downstream_write", inner);
+namespace Ami.Streaming;
 
 internal sealed class ClientReply(HttpResponse response, PreparedChatRequest request) {
     private readonly string id = "resp_" + Guid.NewGuid().ToString("N");
@@ -56,7 +57,7 @@ internal sealed class ClientReply(HttpResponse response, PreparedChatRequest req
 
         fields["type"] = "response." + name;
         fields["sequence_number"] = sequence;
-        string data = JsonSerializer.Serialize(fields, ChatAdapter.Json);
+        string data = JsonSerializer.Serialize(fields, ChatJson.Options);
         string frame = "data: " + data + "\n\n";
         await WriteAsync(frame, cancellation);
         sequence++;
@@ -95,7 +96,7 @@ internal sealed class ClientReply(HttpResponse response, PreparedChatRequest req
         } else {
             response.ContentType = "application/json; charset=utf-8";
             response.Headers.CacheControl = "no-store";
-            string data = JsonSerializer.Serialize(body, ChatAdapter.Json);
+            string data = JsonSerializer.Serialize(body, ChatJson.Options);
             await WriteAsync(data, cancellation);
         }
         terminalSent = true;

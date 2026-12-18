@@ -1,6 +1,7 @@
 using Ami.Api;
 using Ami.Codex;
 using Ami.Configuration;
+using Ami.Controllers;
 using Ami.Services;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 
@@ -43,8 +44,8 @@ internal static class Program {
             stage = "catalog";
             byte[] catalog = ModelCatalog.Build(settings.Routes, compactAt);
             stage = "server";
-            using var gateway = new Gateway(settings, key);
-            await RunServerAsync(address, catalog, gateway);
+            using var service = new ResponseService(settings, key);
+            await RunServerAsync(address, catalog, service, settings);
             return 0;
         } catch (Exception error) {
             // сообщаем только фиксированные коды, текст исключения может содержать ключ или приватный путь
@@ -60,15 +61,21 @@ internal static class Program {
         }
     }
 
-    private static async Task RunServerAsync(LocalAddress address, byte[] catalog, Gateway gateway) {
+    private static async Task RunServerAsync(
+        LocalAddress address,
+        byte[] catalog,
+        ResponseService service,
+        GatewaySettings settings) {
         WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => ConfigureServer(options, address.Port));
 
         await using WebApplication app = builder.Build();
         CancellationToken stopping = app.Lifetime.ApplicationStopping;
-        var endpoints = new LocalEndpoints(address, catalog, gateway, stopping);
-        app.Run(endpoints.HandleAsync);
+        var models = new ModelsController(catalog);
+        using var responses = new ResponsesController(service, settings, stopping);
+        var router = new LocalRouter(address, models, responses);
+        app.Run(router.HandleAsync);
         app.Lifetime.ApplicationStarted.Register(ReportReady);
         await app.RunAsync();
     }

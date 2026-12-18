@@ -2,7 +2,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text;
 
-namespace Ami.Protocol;
+namespace Ami.Streaming;
 
 internal static class ServerEvents {
     private const int MaximumEventBytes = 1024 * 1024;

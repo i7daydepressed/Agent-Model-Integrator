@@ -1,7 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Ami.Configuration;
-using Ami.Protocol;
+using Ami.Exceptions;
+using Ami.Serialization;
 
 namespace Ami.Api;
 

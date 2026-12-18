@@ -1,50 +1,11 @@
-using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Text.Json.Nodes;
+using Ami.Dto;
+using Ami.Exceptions;
+using Ami.Streaming;
 
-namespace Ami.Protocol;
+namespace Ami.Mappers;
 
-internal sealed record ChatAdapterOptions(string Alias, string ProviderModel, CacheConvention CacheConvention);
-
-internal sealed record ToolName(string? Namespace, string Name, bool Search = false) {
-    public string WireName => Namespace is null ? Name : Namespace + "__" + Name;
-}
-
-internal sealed record PreparedChatRequest(
-    byte[] Payload,
-    bool Streaming,
-    string Alias,
-    IReadOnlyDictionary<string, ToolName> Names,
-    IReadOnlySet<string> PreviousCalls,
-    string ToolChoice,
-    string? SelectedTool,
-    bool AllowParallelCalls,
-    CacheConvention CacheConvention,
-    bool WebSearchUnavailable);
-
-internal sealed class RequestValidationException(string code) : Exception(code) {
-    public string Code { get; } = code;
-}
-
-internal static class ChatAdapter {
-    internal static readonly JsonSerializerOptions Json = new() {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
-
-    public static PreparedChatRequest Prepare(
-        JsonObject request,
-        ChatAdapterOptions options,
-        CancellationToken cancellation) {
-        try {
-            var translation = new RequestAdapter(options, cancellation);
-            return translation.Translate(request);
-        } catch (Exception exception) when (
-            exception is InvalidOperationException or JsonException
-            or ArgumentException or FormatException or OverflowException) {
-            throw new RequestValidationException("invalid_request");
-        }
-    }
-
+internal static class ChatResponseMapper {
     public static async Task WriteResponseAsync(
         Stream upstreamSse,
         HttpResponse downstream,

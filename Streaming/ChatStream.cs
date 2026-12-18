@@ -1,7 +1,10 @@
 using System.Text;
 using System.Text.Json.Nodes;
+using Ami.Dto;
+using Ami.Serialization;
+using Ami.Services;
 
-namespace Ami.Protocol;
+namespace Ami.Streaming;
 
 internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply) {
     private const int MaximumOutputBytes = 1024 * 1024;
@@ -73,7 +76,7 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
         long cached = usageFrame["prompt_tokens_details"]?["cached_tokens"]?.GetValue<long>() ?? 0;
         long? reasoning = usageFrame["completion_tokens_details"]?["reasoning_tokens"]?.GetValue<long>();
         var providerUsage = new ProviderUsage(input, cached, output, total, reasoning);
-        return TokenAccounting.Normalize(providerUsage, request.CacheConvention);
+        return TokenAccountingService.Normalize(providerUsage, request.CacheConvention);
     }
 
     private static long ReadCounter(JsonNode usageFrame, string name) =>
@@ -258,10 +261,4 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
     }
 
     private static InvalidDataException UpstreamError() => new("upstream_stream");
-
-    private sealed class FunctionParts {
-        public StringBuilder Id { get; } = new();
-        public StringBuilder Name { get; } = new();
-        public StringBuilder Arguments { get; } = new();
-    }
 }

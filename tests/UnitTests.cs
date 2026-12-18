@@ -1,10 +1,15 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using Ami.Api;
-using Microsoft.AspNetCore.Http;
 using Ami.Codex;
 using Ami.Configuration;
-using Ami.Protocol;
+using Ami.Controllers;
+using Ami.Dto;
+using Ami.Exceptions;
+using Ami.Mappers;
+using Ami.Services;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 
 namespace Ami.Tests;
 
@@ -15,9 +20,10 @@ internal static class UnitTests {
         CheckCatalog();
         CheckCompactionMode();
         CheckAddresses();
+        await CheckControllersAsync();
         CheckCredentials();
         CheckUsage();
-        CheckProtocol();
+        CheckRequestMapping();
         CheckDesktopSearch();
         await CheckRepliesAsync();
         Console.WriteLine($"PASS: {passed} проверок .NET");
@@ -97,6 +103,65 @@ internal static class UnitTests {
         Require(GatewaySettings.NumberFromEnvironment(variable, 5, 1, 900000) == 5, "default");
     }
 
+    private static DefaultHttpContext CreateContext(LocalAddress address, string method, string target) {
+        var context = new DefaultHttpContext();
+        context.Request.Host = new HostString(address.Authority);
+        context.Request.Method = method;
+        context.Features.Get<IHttpRequestFeature>()!.RawTarget = address.Prefix + target;
+        context.Response.Body = new MemoryStream();
+        return context;
+    }
+
+    private static async Task CheckControllersAsync() {
+        var address = new LocalAddress(4080, "ami-" + new string('b', 48));
+        GatewaySettings settings = GatewaySettings.Load();
+        byte[] catalog = ModelCatalog.Build(settings.Routes, 258000);
+        var models = new ModelsController(catalog);
+        using var service = new ResponseService(settings, "local-test");
+        using var responses = new ResponsesController(service, settings, CancellationToken.None);
+        var router = new LocalRouter(address, models, responses);
+
+        DefaultHttpContext health = CreateContext(address, "GET", "/health");
+        await router.HandleAsync(health);
+        health.Response.Body.Position = 0;
+        JsonNode? status = await JsonNode.ParseAsync(health.Response.Body);
+        Require(health.Response.StatusCode == 200 && status?["ready"]?.GetValue<bool>() == true, "local readiness");
+
+        DefaultHttpContext list = CreateContext(address, "GET", "/models?client_version=test");
+        await router.HandleAsync(list);
+        byte[] body = ((MemoryStream)list.Response.Body).ToArray();
+        Require(list.Response.StatusCode == 200 && body.SequenceEqual(catalog), "catalog bytes");
+
+        // неизвестная модель должна дать локальный отказ до отправки в облако
+        DefaultHttpContext post = CreateContext(address, "POST", "/responses");
+        byte[] request = Encoding.UTF8.GetBytes("""{"model":"unlisted","input":"test"}""");
+        post.Request.Body = new MemoryStream(request);
+        post.Request.ContentLength = request.Length;
+        await router.HandleAsync(post);
+        post.Response.Body.Position = 0;
+        JsonNode? error = await JsonNode.ParseAsync(post.Response.Body);
+        Require(post.Response.StatusCode == 400 &&
+                error?["error"]?["code"]?.GetValue<string>() == "unsupported_model", "local model rejection");
+
+        foreach (string suffix in new[] { "/health", "/models", "/responses" }) {
+            string method = suffix == "/responses" ? "POST" : "GET";
+            DefaultHttpContext foreign = CreateContext(address, method, suffix);
+            foreign.Request.Headers.Origin = "https://example.invalid";
+            await router.HandleAsync(foreign);
+            Require(foreign.Response.StatusCode == 404 && foreign.Response.Body.Length == 0, "reject origin " + suffix);
+
+            DefaultHttpContext wrongHost = CreateContext(address, method, suffix);
+            wrongHost.Request.Host = new HostString("example.invalid");
+            await router.HandleAsync(wrongHost);
+            Require(wrongHost.Response.StatusCode == 404, "reject host " + suffix);
+
+            DefaultHttpContext normalized = CreateContext(address, method, "/../v1" + suffix);
+            normalized.Request.Path = address.Prefix + suffix;
+            await router.HandleAsync(normalized);
+            Require(normalized.Response.StatusCode == 404, "check raw path " + suffix);
+        }
+    }
+
     private static void CheckAddresses() {
         var address = new LocalAddress(4080, new string('c', 32));
         string desktop = LocalCommands.GenerateProfile(address, true, false);
@@ -153,21 +218,21 @@ internal static class UnitTests {
 
     private static void CheckUsage() {
         var expected = new ClientUsage(27, 7, 3, 30);
-        Require(TokenAccounting.Normalize(new(20, 7, 3, 23), CacheConvention.SeparateFromInputAndTotal) == expected, "separate");
-        Require(TokenAccounting.Normalize(new(27, 7, 3, 30), CacheConvention.IncludedInInputAndTotal) == expected, "included");
-        Require(TokenAccounting.Normalize(new(20, 7, 3, 30), CacheConvention.IncludedInTotalOnly) == expected, "total only");
-        ClientUsage below = TokenAccounting.Normalize(new(257996, 7, 3, 257999), CacheConvention.IncludedInInputAndTotal);
+        Require(TokenAccountingService.Normalize(new(20, 7, 3, 23), CacheConvention.SeparateFromInputAndTotal) == expected, "separate");
+        Require(TokenAccountingService.Normalize(new(27, 7, 3, 30), CacheConvention.IncludedInInputAndTotal) == expected, "included");
+        Require(TokenAccountingService.Normalize(new(20, 7, 3, 30), CacheConvention.IncludedInTotalOnly) == expected, "total only");
+        ClientUsage below = TokenAccountingService.Normalize(new(257996, 7, 3, 257999), CacheConvention.IncludedInInputAndTotal);
         Require(below.Total == 257999, "below threshold");
-        ClientUsage boundary = TokenAccounting.Normalize(new(257990, 7, 3, 257993), CacheConvention.SeparateFromInputAndTotal);
+        ClientUsage boundary = TokenAccountingService.Normalize(new(257990, 7, 3, 257993), CacheConvention.SeparateFromInputAndTotal);
         Require(boundary.Total == 258000, "at threshold");
         foreach (ProviderUsage raw in new ProviderUsage[] { new(-1, 0, 1, 0), new(2, 7, 3, 5), new(1, 1, 1, 3), new(1, 0, 1, 2, 2) }) {
-            Reject<InvalidDataException>(() => TokenAccounting.Normalize(raw, CacheConvention.IncludedInInputAndTotal), "usage");
+            Reject<InvalidDataException>(() => TokenAccountingService.Normalize(raw, CacheConvention.IncludedInInputAndTotal), "usage");
         }
-        Reject<OverflowException>(() => TokenAccounting.Normalize(new(long.MaxValue, 1, 0, long.MaxValue),
+        Reject<OverflowException>(() => TokenAccountingService.Normalize(new(long.MaxValue, 1, 0, long.MaxValue),
             CacheConvention.SeparateFromInputAndTotal), "overflow");
     }
 
-    private static void CheckProtocol() {
+    private static void CheckRequestMapping() {
         foreach (string bad in new[] { "[]", "{", "null", """{"model":"x","model":"y"}""", """{"x":{"n":1,"n":2}}""" }) {
             Reject<RequestValidationException>(() => RequestBody.Parse(Encoding.UTF8.GetBytes(bad), default), "ambiguous data");
         }
@@ -175,19 +240,19 @@ internal static class UnitTests {
         Reject<RequestValidationException>(() => RequestBody.Parse([123, 34, 255, 34, 58, 49, 125], default), "invalid UTF-8");
         var route = new ChatAdapterOptions("test", "provider", CacheConvention.SeparateFromInputAndTotal);
         JsonObject request = RequestBody.Parse("""{"model":"test","input":"привет","stream":true}"""u8, default);
-        PreparedChatRequest payload = ChatAdapter.Prepare(request, route, default);
+        PreparedChatRequest payload = ChatRequestMapper.Prepare(request, route, default);
         JsonNode outgoing = JsonNode.Parse(payload.Payload)!;
         Require((string?)outgoing["model"] == "provider" && (bool)outgoing["stream"]!, "mapped model");
         Require((string?)outgoing["messages"]![0]!["content"] == "привет", "input");
         Require((bool)outgoing["stream_options"]!["include_usage"]!, "ask for usage");
         request["client_metadata"] = new JsonObject { ["origin"] = "local-marker" };
-        payload = ChatAdapter.Prepare(request, route, default);
+        payload = ChatRequestMapper.Prepare(request, route, default);
         Require(!Encoding.UTF8.GetString(payload.Payload).Contains("local-marker"), "local metadata stays local");
         request["client_metadata"] = true;
-        Reject<RequestValidationException>(() => ChatAdapter.Prepare(request, route, default), "wrong metadata shape");
+        Reject<RequestValidationException>(() => ChatRequestMapper.Prepare(request, route, default), "wrong metadata shape");
         request.Remove("client_metadata");
         request["api_key"] = "fixture";
-        Reject<RequestValidationException>(() => ChatAdapter.Prepare(request, route, default), "provider override");
+        Reject<RequestValidationException>(() => ChatRequestMapper.Prepare(request, route, default), "provider override");
     }
 
     private static void CheckDesktopSearch() {
@@ -198,23 +263,23 @@ internal static class UnitTests {
             """u8, default);
         foreach (string summary in new[] { "none", "auto", "concise", "detailed" }) {
             request["reasoning"] = new JsonObject { ["effort"] = "none", ["summary"] = summary };
-            PreparedChatRequest prepared = ChatAdapter.Prepare(request, route, default);
+            PreparedChatRequest prepared = ChatRequestMapper.Prepare(request, route, default);
             var chat = JsonNode.Parse(prepared.Payload)!.AsObject();
             Require(prepared.WebSearchUnavailable && !chat.ContainsKey("tools") && !chat.ContainsKey("tool_choice")
                 && !chat.ContainsKey("reasoning") && (string?)chat["messages"]![0]!["content"] == "привет", summary);
         }
 
         request["reasoning"]!["summary"] = "unknown";
-        Reject<RequestValidationException>(() => ChatAdapter.Prepare(request, route, default), "unsupported summary");
+        Reject<RequestValidationException>(() => ChatRequestMapper.Prepare(request, route, default), "unsupported summary");
         request.Remove("reasoning");
         JsonArray tools = request["tools"]!.AsArray();
         tools.Add(tools[0]!.DeepClone());
-        Reject<RequestValidationException>(() => ChatAdapter.Prepare(request, route, default), "duplicate hosted tool");
+        Reject<RequestValidationException>(() => ChatRequestMapper.Prepare(request, route, default), "duplicate hosted tool");
         tools.RemoveAt(1);
         tools[0]!.AsObject().Remove("external_web_access");
-        Reject<RequestValidationException>(() => ChatAdapter.Prepare(request, route, default), "missing access mode");
+        Reject<RequestValidationException>(() => ChatRequestMapper.Prepare(request, route, default), "missing access mode");
         tools[0]!["type"] = "unknown";
-        Reject<RequestValidationException>(() => ChatAdapter.Prepare(request, route, default), "unknown tool");
+        Reject<RequestValidationException>(() => ChatRequestMapper.Prepare(request, route, default), "unknown tool");
     }
 
     private static async Task CheckRepliesAsync() {
@@ -237,12 +302,12 @@ internal static class UnitTests {
             var route = new ChatAdapterOptions("test", "provider", convention);
             foreach (bool stream in new[] { false, true }) {
                 var request = new JsonObject { ["model"] = "test", ["input"] = "text", ["stream"] = stream };
-                PreparedChatRequest prepared = ChatAdapter.Prepare(request, route, default);
+                PreparedChatRequest prepared = ChatRequestMapper.Prepare(request, route, default);
                 using var upstream = new SingleByteStream(Encoding.UTF8.GetBytes(events));
                 using var result = new MemoryStream();
                 var context = new DefaultHttpContext();
                 context.Response.Body = result;
-                await ChatAdapter.WriteResponseAsync(upstream, context.Response, prepared, default, default);
+                await ChatResponseMapper.WriteResponseAsync(upstream, context.Response, prepared, default, default);
 
                 string wire = Encoding.UTF8.GetString(result.ToArray());
                 JsonNode snapshot;
@@ -261,12 +326,6 @@ internal static class UnitTests {
                         (int)stats["total_tokens"]! == 30 && (int)stats["input_tokens_details"]!["cached_tokens"]! == 7,
                         "client usage " + convention);
             }
-        }
-    }
-
-    private sealed class SingleByteStream(byte[] bytes) : MemoryStream(bytes) {
-        public override ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellation = default) {
-            return base.ReadAsync(destination[..1], cancellation);
         }
     }
 }

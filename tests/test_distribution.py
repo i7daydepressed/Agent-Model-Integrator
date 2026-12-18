@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ElementTree
 import zipfile
 
 from tools.package import FILES, PRIVATE, ROOT, export
@@ -23,9 +24,14 @@ class DistributionTests(unittest.TestCase):
 
     def test_package_matches_runtime(self):
         self.assertEqual(len(FILES), len(set(FILES)))
-        for folder in ("Api", "Services", "Configuration", "Protocol", "Codex"):
-            files = {item.relative_to(ROOT).as_posix() for item in (ROOT / folder).glob("*.cs")}
-            self.assertTrue(files and files.issubset(FILES))
+        project = ElementTree.parse(ROOT / "AgentModelIntegrator.csproj")
+        compiled = set()
+        for item in project.findall(".//Compile"):
+            files = list(ROOT.glob(item.attrib["Include"]))
+            self.assertTrue(files, item.attrib["Include"])
+            compiled.update(source.relative_to(ROOT).as_posix() for source in files)
+        packaged = {path for path in FILES if path.endswith(".cs") and not path.startswith("tests/")}
+        self.assertEqual(compiled, packaged)
         for name in (
             "gigabridge.py",
             "litellm.yaml",
@@ -44,6 +50,26 @@ class DistributionTests(unittest.TestCase):
             "tools/upgrade.py",
         ):
             self.assertIn(name, FILES)
+
+    def test_class_map_describes_packaged_sources(self):
+        guide = (ROOT / "HOW_IT_WORKS.md").read_text()
+        section = guide.split('<a id="architecture"></a>', 1)[1]
+        tree = section.split("```text", 1)[1].split("```", 1)[0]
+        documented = []
+        folder = Path()
+        for line in tree.splitlines():
+            entry = line.lstrip(" │├└─")
+            if not entry or entry == "AgentModelIntegrator/":
+                continue
+            if entry.endswith("/"):
+                folder = Path(entry)
+                continue
+            name, purpose = entry.split(maxsplit=1)
+            if name.endswith(".cs"):
+                self.assertTrue(purpose.strip(), name)
+                parent = folder if line.startswith(("│", " ")) else Path()
+                documented.append((parent / name).as_posix())
+        self.assertCountEqual(documented, [name for name in FILES if name.endswith(".cs")])
 
     def test_release_has_migration_makefile_and_matching_checksum(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):

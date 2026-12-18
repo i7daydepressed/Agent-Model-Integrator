@@ -24,6 +24,9 @@ from check_container import check_sandbox
 from check_load import check_history, check_queues
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools.package import FILES
+
 PROVIDER = "gigachat-4-708b"
 
 
@@ -222,20 +225,14 @@ class Sandbox:
             ".dockerignore",
             ".env.example",
             "AgentModelIntegrator.csproj",
-            "Program.cs",
             "appsettings.json",
             "tools/connect_codex.py",
             "tests/Ami.Tests.csproj",
-            "tests/UnitTests.cs",
+            *(path for path in FILES if path.endswith(".cs")),
         ):
             target = self.root / name
             target.parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / name, target)
-        for folder in ("Api", "Codex", "Configuration", "Protocol", "Services"):
-            destination = self.root / folder
-            destination.mkdir()
-            for source in (ROOT / folder).glob("*.cs"):
-                shutil.copyfile(source, destination / source.name)
         for name in ("fixture_cloud.py", "ami_regression_cases.py"):
             shutil.copyfile(ROOT / "tests" / name, self.mock / name)
 
