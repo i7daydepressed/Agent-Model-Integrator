@@ -1,0 +1,39 @@
+services:
+  bridge:
+    build: .
+    init: true
+    # Leave an empty .env stopped with an actionable error, not a restart loop.
+    restart: "${CLOUD_RU_API_KEY:+unless-stopped}"
+    stop_grace_period: 15s
+    ports:
+      - "127.0.0.1:${GIGABRIDGE_PORT:-4080}:${GIGABRIDGE_PORT:-4080}"
+    environment:
+      GIGABRIDGE_PORT: "${GIGABRIDGE_PORT:-4080}"
+      GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT: "${GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT-258000}"
+    secrets:
+      - cloud_ru_api_key
+    volumes:
+      - bridge_state:/var/lib/gigabridge
+    # Compose writes environment-backed secrets into /run/secrets at startup.
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "gigabridge", "health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 45s
+      retries: 3
+    logging:
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+secrets:
+  cloud_ru_api_key:
+    environment: CLOUD_RU_API_KEY
+
+volumes:
+  bridge_state:
