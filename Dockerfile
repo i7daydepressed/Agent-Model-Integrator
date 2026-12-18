@@ -10,7 +10,7 @@ COPY Codex/*.cs Codex/
 COPY Protocol/*.cs Protocol/
 COPY Services/*.cs Services/
 RUN --network=none dotnet publish -c Release --no-restore -o /publish \
-    && install -d -m 0770 -o 65532 -g 65532 /state
+    && install -d -m 0770 -o 65532 -g 65532 /state/ami
 
 FROM build AS checks
 COPY tests/Ami.Tests.csproj tests/UnitTests.cs tests/
@@ -22,7 +22,8 @@ LABEL org.opencontainers.image.title="Agent Model Integrator" org.opencontainers
 WORKDIR /app
 COPY --from=build --chmod=0444 /publish/ami.dll /publish/ami.deps.json /publish/ami.runtimeconfig.json /publish/appsettings.json ./
 COPY --from=build --chmod=0555 /publish/ami /app/ami
-COPY --from=build --chown=65532:65532 --chmod=0770 /state/ /var/lib/ami/
+# переносим сам подкаталог с его группой и правами, а не только содержимое пустой папки
+COPY --from=build /state/ /var/lib/
 ENV PATH="/app:${PATH}" DOTNET_EnableDiagnostics=0 ASPNETCORE_HTTP_PORTS=""
 USER 65532:65532
 ENTRYPOINT ["ami"]

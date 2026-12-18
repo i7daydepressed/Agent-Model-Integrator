@@ -122,6 +122,8 @@ class Sandbox:
                 service = item["Config"]["Labels"]["com.docker.compose.service"]
                 if service not in ("bridge", "client", "cloud"):
                     continue
+                if service == "bridge":
+                    self.report_state_permissions(identifier, options)
                 state = item["State"]
                 log = subprocess.run(["docker", "logs", "--tail", "20", identifier], **options)
                 output = log.stdout + log.stderr
@@ -171,6 +173,40 @@ class Sandbox:
                 )
         except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
             print("Не удалось получить состояние тестовых контейнеров.", flush=True)
+
+    def report_state_permissions(self, identifier, options):
+        # читаем только владельца и режим тома тестового проекта
+        result = subprocess.run(["docker", "compose", "images", "-q", "cloud"], **options)
+        fixture = result.stdout.decode().strip()
+        if not re.fullmatch(r"(?:sha256:)?[a-f0-9]{12,64}", fixture):
+            return
+        query = "import os; s=os.stat('/var/lib/ami'); print(s.st_uid, s.st_gid, oct(s.st_mode & 0o777))"
+        result = subprocess.run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--pull",
+                "never",
+                "--network",
+                "none",
+                "--user",
+                f"{self.uid}:65532",
+                "--cap-drop",
+                "ALL",
+                "--read-only",
+                "--volumes-from",
+                identifier + ":ro",
+                fixture,
+                "python3",
+                "-Bc",
+                query,
+            ],
+            **options,
+        )
+        mode = result.stdout.decode().strip()
+        if re.fullmatch(r"[0-9]+ [0-9]+ 0o[0-7]{1,3}", mode):
+            print("Test volume uid gid mode:", mode, flush=True)
 
     def compose(self, *args, timeout=120):
         return self.command("docker", "compose", *args, timeout=timeout)
@@ -283,36 +319,53 @@ class Sandbox:
                 time.sleep(0.1)
         self.ami("health")
         self.base = self.profile()
-        self.reject_root()
+        self.check_startup_failures()
 
-    def reject_root(self):
-        # проверка без доступа к ключу, сети или тому
+    def check_startup_failures(self):
         image = self.compose("images", "-q", "bridge").decode().strip()
-        marker = subprocess.run(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "--pull",
-                "never",
-                "--network",
-                "none",
-                "--user",
-                "0:65532",
-                "--cap-drop",
-                "ALL",
-                image,
-                "serve",
-            ],
-            cwd=self.root,
-            env=self.env,
-            capture_output=True,
-            timeout=15,
+        test_file = str(self.root / ".env") + ":/run/secrets/ami.env:ro"
+        cases = (
+            (0, [], b"[user]"),
+            (self.uid, [], b"[credential]"),
+            (self.uid, ["--env", "AMI_PORT=0"], b"[port]"),
+            (self.uid, ["--env", "AMI_AUTO_COMPACT_TOKEN_LIMIT=bad"], b"[settings]"),
+            # одноразовый ключ доступен, том с адресом отсутствует, корень только для чтения
+            (self.uid, ["--volume", test_file], b"[address]"),
         )
-        check(
-            marker.returncode == 1 and "непривилегированного".encode() in marker.stderr,
-            "Служба должна отклонить UID 0 до чтения ключа",
-        )
+        for uid, options, stage in cases:
+            result = subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--pull",
+                    "never",
+                    "--network",
+                    "none",
+                    "--read-only",
+                    "--user",
+                    f"{uid}:65532",
+                    "--cap-drop",
+                    "ALL",
+                    *options,
+                    image,
+                    "serve",
+                ],
+                cwd=self.root,
+                env=self.env,
+                capture_output=True,
+                timeout=15,
+            )
+            check(result.returncode == 1 and stage in result.stderr, f"Не проверен отказ {stage!r}")
+            private = [
+                *self.markers,
+                self.base.encode(),
+                str(self.root).encode(),
+                b"/run/secrets/",
+                b"/var/lib/",
+            ]
+            check(not any(item in result.stdout + result.stderr for item in private), "Диагностика запуска")
+        print("PASS: отказ при UID 0 и безопасная диагностика запуска")
 
     def add_routes(self):
         for name in ("fixture-a", "fixture-b"):
