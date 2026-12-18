@@ -1,5 +1,3 @@
-using System.Buffers;
-using System.IO.Pipelines;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -7,8 +5,6 @@ namespace Ami.Protocol;
 
 internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
 {
-    private const int MaximumEventBytes = 1024 * 1024;
-    private const long MaximumStreamBytes = 32L * 1024 * 1024;
     private const int MaximumOutputBytes = 1024 * 1024;
     private const int MaximumCalls = 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -22,114 +18,16 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
 
     public async Task ReadAsync(Stream source, CancellationToken cancellation)
     {
-        PipeReader reader = PipeReader.Create(source, new StreamPipeReaderOptions(leaveOpen: true));
-        var eventData = new StringBuilder();
-        bool hasData = false;
-        long received = 0;
-        long eventBytes = 0;
-        try
+        await foreach (string data in ServerEvents.ReadAsync(source, cancellation))
         {
-            while (true)
+            if (data == "[DONE]")
             {
-                ReadResult read = await reader.ReadAsync(cancellation);
-                ReadOnlySequence<byte> rest = read.Buffer;
-                try
-                {
-                    while (rest.PositionOf((byte)'\n') is SequencePosition newline)
-                    {
-                        cancellation.ThrowIfCancellationRequested();
-                        ReadOnlySequence<byte> line = rest.Slice(0, newline);
-                        rest = rest.Slice(rest.GetPosition(1, newline));
-                        received += line.Length + 1;
-                        eventBytes += line.Length + 1;
-                        CheckByteLimits(received, eventBytes);
-                        if (EndsWithCarriageReturn(line))
-                        {
-                            line = line.Slice(0, line.Length - 1);
-                        }
-                        if (!line.IsEmpty)
-                        {
-                            hasData = AppendDataLine(line, eventData, hasData);
-                            continue;
-                        }
-                        if (hasData)
-                        {
-                            string data = eventData.ToString();
-                            if (data == "[DONE]")
-                            {
-                                await CompleteAsync(cancellation);
-                                return;
-                            }
-                            JsonNode frame = JsonNode.Parse(data) ?? throw UpstreamError();
-                            await ReadFrameAsync(frame.AsObject(), cancellation);
-                            eventData.Clear();
-                            hasData = false;
-                        }
-                        eventBytes = 0;
-                    }
-                    // учитываем незавершенную строку до следующего чтения
-                    CheckByteLimits(received + rest.Length, eventBytes + rest.Length);
-                    if (read.IsCompleted)
-                    {
-                        throw UpstreamError();
-                    }
-                    if (read.IsCanceled)
-                    {
-                        throw new OperationCanceledException(cancellation);
-                    }
-                }
-                finally
-                {
-                    reader.AdvanceTo(rest.Start, rest.End);
-                }
+                await CompleteAsync(cancellation);
+                return;
             }
-        }
-        finally
-        {
-            await reader.CompleteAsync();
-        }
-    }
 
-    private static bool EndsWithCarriageReturn(ReadOnlySequence<byte> line)
-    {
-        if (line.IsEmpty)
-        {
-            return false;
-        }
-        ReadOnlySequence<byte> lastByte = line.Slice(line.Length - 1, 1);
-        var reader = new SequenceReader<byte>(lastByte);
-        return reader.TryRead(out byte value) && value == (byte)'\r';
-    }
-
-    private static bool AppendDataLine(ReadOnlySequence<byte> line, StringBuilder data, bool hasData)
-    {
-        // декодируем строку целиком, включая символы на границе чтений
-        string decoded = StrictUtf8.GetString(line);
-        int colon = decoded.IndexOf(':');
-        ReadOnlySpan<char> prefix = colon < 0 ? decoded.AsSpan() : decoded.AsSpan(0, colon);
-        if (!prefix.SequenceEqual("data"))
-        {
-            return hasData;
-        }
-
-        ReadOnlySpan<char> value = colon < 0 ? ReadOnlySpan<char>.Empty : decoded.AsSpan(colon + 1);
-        if (!value.IsEmpty && value[0] == ' ')
-        {
-            value = value[1..];
-        }
-        if (hasData)
-        {
-            data.Append('\n');
-        }
-        data.Append(value);
-        return true;
-    }
-
-    private static void CheckByteLimits(long received, long eventBytes)
-    {
-        if (received > MaximumStreamBytes || eventBytes > MaximumEventBytes)
-        {
-            throw UpstreamError();
+            JsonObject frame = JsonInput.ParseObject(data, cancellation);
+            await ReadFrameAsync(frame, cancellation);
         }
     }
 
@@ -190,7 +88,8 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
         long output = ReadCounter(usageFrame, "completion_tokens");
         long total = ReadCounter(usageFrame, "total_tokens");
         long cached = usageFrame["prompt_tokens_details"]?["cached_tokens"]?.GetValue<long>() ?? 0;
-        var providerUsage = new ProviderUsage(input, cached, output, total);
+        long? reasoning = usageFrame["completion_tokens_details"]?["reasoning_tokens"]?.GetValue<long>();
+        var providerUsage = new ProviderUsage(input, cached, output, total, reasoning);
         return TokenAccounting.Normalize(providerUsage, request.CacheConvention);
     }
 
@@ -324,7 +223,7 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
             {
                 throw UpstreamError();
             }
-            outputCalls.Add(BuildItem(call));
+            outputCalls.Add(BuildItem(call, cancellation));
         }
         for (int index = 0; index < outputCalls.Count; index++)
         {
@@ -344,20 +243,18 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
         return message;
     }
 
-    private JsonObject BuildItem(FunctionParts call)
+    private JsonObject BuildItem(FunctionParts call, CancellationToken cancellation)
     {
         string callId = call.Id.ToString();
         string wireName = call.Name.ToString();
-        if (string.IsNullOrWhiteSpace(callId) || !request.Names.TryGetValue(wireName, out ToolName? original)
+        if (string.IsNullOrWhiteSpace(callId) || request.PreviousCalls.Contains(callId)
+            || !request.Names.TryGetValue(wireName, out ToolName? original)
             || (request.SelectedTool is not null && request.SelectedTool != wireName))
         {
             throw UpstreamError();
         }
         string arguments = call.Arguments.ToString();
-        if (JsonNode.Parse(arguments) is not JsonObject parsed)
-        {
-            throw UpstreamError();
-        }
+        JsonObject parsed = JsonInput.ParseObject(arguments, cancellation);
 
         var item = new JsonObject
         {

@@ -1,4 +1,5 @@
 """Export a source directory and a reproducible ZIP from an explicit file list."""
+
 import argparse
 import hashlib
 from pathlib import Path
@@ -10,23 +11,68 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_NAME = "AgentModelIntegrator"
 FILES = (
-    ".dockerignore", ".env.example", ".gitattributes", ".gitignore",
-    ".github/workflows/checks.yml", "AGENTS.md", "Dockerfile", "Makefile", "README.md",
+    ".dockerignore",
+    ".env.example",
+    ".gitattributes",
+    ".github/workflows/checks.yml",
+    ".gitignore",
+    "AGENTS.md",
+    "AMI_v0.0.1_to_v0.1.0_migration.md",
+    "AMI_v0.1.0_TZ.md",
+    "AMI_v0.1.0_package_plan.md",
+    "AgentModelIntegrator.csproj",
+    "Api/GatewayError.cs",
+    "Api/LocalEndpoints.cs",
+    "Api/RequestBody.cs",
+    "Codex/LocalCommands.cs",
+    "Codex/ModelCatalog.cs",
+    "Codex/ModelProbe.cs",
+    "Configuration/CloudCredential.cs",
+    "Configuration/GatewaySettings.cs",
+    "Configuration/LocalAddress.cs",
+    "Dockerfile",
+    "HOW_IT_WORKS.md",
+    "Makefile",
+    "Program.cs",
+    "Protocol/ChatAdapter.cs",
+    "Protocol/ChatStream.cs",
+    "Protocol/ClientReply.cs",
+    "Protocol/JsonInput.cs",
+    "Protocol/RequestAdapter.cs",
+    "Protocol/ServerEvents.cs",
+    "Protocol/TokenAccounting.cs",
+    "README.md",
+    "Services/CloudRoute.cs",
+    "Services/Gateway.cs",
+    "appsettings.json",
+    "compose.yaml",
     "initial_to_v0.0.1_migration.md",
-    "compose.yaml", "connect-codex.sh",
-    "container_runtime.py", "gigabridge.py", "litellm.yaml", "response_usage.py", "smoke.py",
-    "upstream_audit/sitecustomize.py", "upstream_audit/stream_shape.py",
-    "HOW_IT_WORKS.md", "tools/package.py",
-    "tests/fixture_cloud.py", "tests/probe_compose.py", "tests/probe_codex_picker.py",
-    "tests/probe_codex_search.py", "tests/test_container_runtime.py", "tests/test_context.py",
-    "tests/test_diagnostics.py", "tests/test_distribution.py", "tests/test_gigabridge.py",
-    "tests/test_smoke_search.py",
+    "tests/Ami.Tests.csproj",
+    "tests/UnitTests.cs",
+    "tests/ami_regression_cases.py",
+    "tests/check_container.py",
+    "tests/check_load.py",
+    "tests/check_responses.py",
+    "tests/compose.test.yaml",
+    "tests/fixture_cloud.py",
+    "tests/local_forwarder.py",
+    "tests/probe_codex.py",
+    "tests/probe_compose.py",
+    "tests/probe_upgrade.py",
+    "tests/test_connect.py",
+    "tests/test_distribution.py",
+    "tests/test_probe_codex.py",
+    "tests/test_upgrade.py",
+    "tools/connect_codex.py",
+    "tools/package.py",
+    "tools/upgrade.py",
 )
 
 # Extra guard for accidental copied values. Review the exported diff before publishing.
 PRIVATE = re.compile(
     r"(?i)(?:/(?:Users|home)/[^/\s]+/|(?:drive|docs)\.google\.com/|"
-    r"[\w.+-]+@[\w.-]+\.[a-z]{2,}|/giga-[a-f0-9]{32,}/|"
+    r"[\w.+-]+@[\w.-]+\.[a-z]{2,}|/(?:giga|ami)-[a-f0-9]{32,}/|"
+    r"(?m:^\s*CLOUD_RU_API_KEY=[^\s#][^\r\n]{15,})|"
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-|ghp_|github_pat_)[a-z0-9_-]{24,}|"
     r"\beyJ[a-z0-9_-]{12,}\.[a-z0-9_-]{16,}\.[a-z0-9_-]{8,})"
 )
@@ -43,9 +89,12 @@ def sources(root):
         if PRIVATE.search(text) or "\0" in text:
             raise ValueError(f"Check for private or non-text data in {name}")
         if name == ".env.example":
-            values = [line.strip() for line in text.splitlines()
-                      if line.strip() and not line.lstrip().startswith("#")]
-            if values != ["CLOUD_RU_API_KEY=", "GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT=258000"]:
+            values = [
+                line.strip()
+                for line in text.splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
+            if values != ["CLOUD_RU_API_KEY=", "AMI_AUTO_COMPACT_TOKEN_LIMIT=258000"]:
                 raise ValueError("Expected a blank example key and the default compaction threshold")
         result[name] = data
     return result
@@ -69,9 +118,11 @@ def export(destination):
             info.external_attr = (stat.S_IFREG | 0o644) << 16
             out.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
     with zipfile.ZipFile(archive) as check:
-        if (len(check.infolist()) != len(files) or check.testzip()
-                or any(check.read(f"{PACKAGE_NAME}/{name}") != (tree / name).read_bytes()
-                       for name in files)):
+        if (
+            len(check.infolist()) != len(files)
+            or check.testzip()
+            or any(check.read(f"{PACKAGE_NAME}/{name}") != (tree / name).read_bytes() for name in files)
+        ):
             raise RuntimeError("Directory and ZIP differ")
     digest = f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}"
     with checksum.open("x", encoding="ascii", newline="\n") as out:

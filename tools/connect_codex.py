@@ -49,8 +49,9 @@ def ami(*arguments):
     # в ошибках Compose могут оказаться приватные данные
     command = ["docker", "compose", "exec", "-T", "bridge", "ami", *arguments]
     try:
-        result = subprocess.run(command, cwd=ROOT, stdin=subprocess.DEVNULL,
-                                capture_output=True, check=True, timeout=30)
+        result = subprocess.run(
+            command, cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=30
+        )
     except (OSError, subprocess.SubprocessError):
         raise SetupError("Проверьте запуск AMI и готовность службы bridge.") from None
     return result.stdout
@@ -146,9 +147,13 @@ def install(path, original, updated):
         if not os.access(path, os.W_OK):
             raise SetupError("Нет прав на изменение файла настроек.")
         backup = private_copy(path, path.name + ".before-ami.", original)
-        if read_profile(path) != original:
-            raise SetupError("Настройки изменились. Повторите подключение.")
-        os.replace(staged, path)
+        try:
+            if read_profile(path) != original:
+                raise SetupError("Настройки изменились. Повторите подключение.")
+            os.replace(staged, path)
+        except (OSError, SetupError):
+            backup.unlink(missing_ok=True)
+            raise
         print("Приватная копия сохранена в", backup.name)
     finally:
         staged.unlink(missing_ok=True)
@@ -181,8 +186,9 @@ def connect(mode):
         raise SetupError("Не удалось добавить провайдера AMI.")
     home.mkdir(parents=True, mode=0o700, exist_ok=True)
     install(path, original, updated)
-    print("Запуск через codex --profile ami" if mode == "cli"
-          else "Выберите GigaChat 4 708B в Codex Desktop.")
+    print(
+        "Запуск через codex --profile ami" if mode == "cli" else "Выберите GigaChat 4 708B в Codex Desktop."
+    )
 
 
 def main():

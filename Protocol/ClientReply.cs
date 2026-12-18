@@ -27,13 +27,23 @@ internal sealed class ClientReply(HttpResponse response, PreparedChatRequest req
 
     private Dictionary<string, object?> Snapshot(string status, IReadOnlyList<JsonObject> output, ClientUsage? usage)
     {
-        object? counters = usage is null ? null : new
+        Dictionary<string, object>? counters = null;
+        if (usage is not null)
         {
-            input_tokens = usage.Input,
-            output_tokens = usage.Output,
-            total_tokens = usage.Total,
-            input_tokens_details = new { cached_tokens = usage.Cached }
-        };
+            counters = new Dictionary<string, object>
+            {
+                ["input_tokens"] = usage.Input,
+                ["output_tokens"] = usage.Output,
+                ["total_tokens"] = usage.Total,
+                ["input_tokens_details"] = new { cached_tokens = usage.Cached }
+            };
+
+            // детализация уже входит в число выходных токенов
+            if (usage.Reasoning is long reasoning)
+            {
+                counters["output_tokens_details"] = new { reasoning_tokens = reasoning };
+            }
+        }
         return new Dictionary<string, object?>
         {
             ["id"] = id,

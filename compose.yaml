@@ -2,29 +2,35 @@ services:
   bridge:
     build: .
     init: true
-    # Leave an empty .env stopped with an actionable error, not a restart loop.
+    user: "${AMI_UID:-65532}:65532"
     restart: "${CLOUD_RU_API_KEY:+unless-stopped}"
     stop_grace_period: 15s
     ports:
-      - "127.0.0.1:${GIGABRIDGE_PORT:-4080}:${GIGABRIDGE_PORT:-4080}"
+      - "127.0.0.1:${AMI_PORT:-${GIGABRIDGE_PORT:-4080}}:${AMI_PORT:-${GIGABRIDGE_PORT:-4080}}"
     environment:
-      GIGABRIDGE_PORT: "${GIGABRIDGE_PORT:-4080}"
-      GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT: "${GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT-258000}"
+      AMI_PORT: "${AMI_PORT:-${GIGABRIDGE_PORT:-4080}}"
+      AMI_AUTO_COMPACT_TOKEN_LIMIT: "${AMI_AUTO_COMPACT_TOKEN_LIMIT-${GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT-258000}}"
     secrets:
-      - cloud_ru_api_key
+      - source: ami_settings
+        target: ami.env
     volumes:
-      - bridge_state:/var/lib/gigabridge
-    # Compose writes environment-backed secrets into /run/secrets at startup.
+      - bridge_state:/var/lib/ami
+    read_only: true
     tmpfs:
-      - /tmp:rw,nosuid,nodev,size=128m,mode=1777
+      - /tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+    cpus: 2.0
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    pids_limit: 256
     healthcheck:
-      test: ["CMD", "gigabridge", "health"]
-      interval: 10s
+      test: ["CMD", "ami", "health"]
+      interval: 15s
       timeout: 5s
-      start_period: 45s
+      start_period: 8s
+      start_interval: 1s
       retries: 3
     logging:
       options:
@@ -32,8 +38,9 @@ services:
         max-file: "2"
 
 secrets:
-  cloud_ru_api_key:
-    environment: CLOUD_RU_API_KEY
+  ami_settings:
+    file: ./.env
 
 volumes:
   bridge_state:
+    name: "${COMPOSE_PROJECT_NAME}_bridge_state${AMI_UID:+_u${AMI_UID}}"

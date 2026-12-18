@@ -22,7 +22,7 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
     {
         "model", "input", "instructions", "stream", "tools", "tool_choice", "parallel_tool_calls",
         "reasoning", "reasoning_effort", "include", "store", "text", "verbosity", "max_output_tokens",
-        "previous_response_id", "prompt_cache_key", "metadata", "service_tier"
+        "previous_response_id", "prompt_cache_key", "metadata", "client_metadata", "service_tier"
     };
 
     private readonly Dictionary<string, ToolName> names = new(StringComparer.Ordinal);
@@ -120,7 +120,7 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
         }
 
         cancellation.ThrowIfCancellationRequested();
-        return new PreparedChatRequest(payload, streaming, options.Alias, names, choice, selectedTool,
+        return new PreparedChatRequest(payload, streaming, options.Alias, names, callIds, choice, selectedTool,
             allowParallelCalls, options.CacheConvention);
     }
 
@@ -145,6 +145,11 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
         if (OptionalString(input, "service_tier") is string tier && tier is not ("auto" or "default"))
         {
             throw InvalidRequest();
+        }
+        // служебные сведения Codex остаются в локальном запросе
+        if (input["client_metadata"] is JsonNode clientMetadata)
+        {
+            _ = clientMetadata.AsObject();
         }
         if (input["metadata"] is JsonNode metadata)
         {
@@ -293,10 +298,7 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
             original = new ToolName(OptionalString(item, "namespace"), ReadNonemptyString(item, "name"));
             ValidateName(original);
             arguments = ReadString(item, "arguments");
-            if (JsonNode.Parse(arguments) is not JsonObject)
-            {
-                throw InvalidRequest();
-            }
+            _ = JsonInput.ParseObject(arguments, cancellation);
         }
 
         string wireName = original.WireName;

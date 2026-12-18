@@ -1,0 +1,563 @@
+"""Проверяет и обновляет работающую установку v0.0.1 без смены локального URL."""
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import time
+import tomllib
+from urllib.parse import urlsplit
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE_COMMIT = "8267fe55c5e3bbc86d953312a7370b62c6ddc048"
+BASE_SHA256 = "491b7bf2a146ff592d46a64979498eb96a4dc2e893b0857a1a49dfc5f71df3e2"
+PROVIDER = "gigachat-4-708b"
+
+
+class UpdateError(Exception):
+    pass
+
+
+def require(ok, message):
+    if not ok:
+        raise UpdateError(message)
+
+
+def command(*args, data=None, timeout=40, optional=False, environment=None):
+    env = os.environ.copy()
+    # старый Compose читает секрет из окружения, при возврате берем именно локальный .env
+    for name in (
+        "CLOUD_RU_API_KEY",
+        "COMPOSE_FILE",
+        "COMPOSE_PROFILES",
+        "COMPOSE_PROJECT_NAME",
+        "COMPOSE_ENV_FILES",
+        "AMI_PORT",
+        "AMI_AUTO_COMPACT_TOKEN_LIMIT",
+        "AMI_UID",
+        "GIGABRIDGE_PORT",
+        "GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT",
+    ):
+        env.pop(name, None)
+    env.update(environment or {})
+    try:
+        result = subprocess.run(args, cwd=ROOT, env=env, input=data, capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        raise UpdateError(f"Не удалось выполнить {args[0]} {args[1]}.") from None
+    if result.returncode:
+        if optional:
+            return b""
+        raise UpdateError(f"Команда {args[0]} {args[1]} завершилась с ошибкой. Проверьте состояние Docker.")
+    return result.stdout.strip()
+
+
+def previous_manifest():
+    file = os.environ.get("PREVIOUS_COMPOSE")
+    if file:
+        raw = Path(file).read_bytes()
+    else:
+        try:
+            raw = command("git", "cat-file", "blob", BASE_COMMIT + ":compose.yaml", optional=True)
+        except UpdateError:
+            raw = b""
+    clean = raw.replace(b"\r\n", b"\n").rstrip() + b"\n"
+    require(
+        hashlib.sha256(clean).hexdigest() == BASE_SHA256,
+        "Нужен исходный compose.yaml версии v0.0.1. Укажите путь через PREVIOUS_COMPOSE.",
+    )
+    return clean
+
+
+def inspect_one(kind, identifier):
+    data = command("docker", kind, "inspect", identifier)
+    (entry,) = json.loads(data)
+    return entry
+
+
+def service_id(include_stopped=False):
+    switches = ["--all"] if include_stopped else []
+    value = command("docker", "compose", "ps", *switches, "-q", "bridge").decode()
+    require(re.fullmatch("[a-f0-9]{12,64}", value), "Ожидается один контейнер bridge в этом проекте.")
+    return value
+
+
+def read_profile(identifier, program):
+    raw = command("docker", "exec", identifier, program, "config", "--default")
+    return parse_profile(raw)
+
+
+def parse_profile(raw):
+    profile = tomllib.loads(raw.decode())
+    table = profile["model_providers"][PROVIDER]
+    base = table["base_url"]
+    require(
+        profile["model_provider"] == PROVIDER
+        and profile["model"] == "giga4-708b"
+        and profile["model_reasoning_effort"] == "none"
+        and table["wire_api"] == "responses"
+        and table["model_catalog_url"] == base + "/models"
+        and "experimental_bearer_token" not in table,
+        "Провайдер и параметры клиента расходятся.",
+    )
+    return table
+
+
+def previous_route(table, port):
+    match = re.fullmatch(
+        rf"http://127\.0\.0\.1:{port}/giga-([a-f0-9]{{32}}(?:[a-f0-9]{{16}})?)/v1", table["base_url"]
+    )
+    require(match, "Порт или адрес миграции не совпадает с v0.0.1.")
+    return match.group(1).encode("ascii")
+
+
+def check_listener(table, port, threshold):
+    previous_route(table, port)
+    for endpoint in ("/health", "/models"):
+        client = http.client.HTTPConnection("127.0.0.1", port, timeout=6)
+        try:
+            client.request("GET", urlsplit(table["base_url"]).path + endpoint)
+            response = client.getresponse()
+            require(response.status == 200, "Локальная проверка шлюза не прошла.")
+            body = json.loads(response.read(256 * 1024))
+        finally:
+            client.close()
+        if endpoint == "/health":
+            require(body.get("ready") is True, "Шлюз ещё не готов.")
+        else:
+            (model,) = body["models"]
+            require(
+                model["slug"] == "giga4-708b"
+                and model["display_name"] == "GigaChat 4 708B"
+                and model["auto_compact_token_limit"] == threshold
+                and model["supports_search_tool"] is True
+                and model["default_reasoning_level"] == "none",
+                "Изменились модель, поиск или порог сжатия.",
+            )
+
+
+def fingerprint(path):
+    info = path.lstat()
+    require(
+        stat.S_ISREG(info.st_mode)
+        and info.st_nlink == 1
+        and info.st_uid == os.getuid()
+        and stat.S_IMODE(info.st_mode) in (0o400, 0o600)
+        and info.st_size <= 32768,
+        "Проверьте владельца и права .env. Ожидается личный файл без ссылок с правами 0600.",
+    )
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        contents = stream.read(32769)
+        require(
+            os.path.samestat(info, os.fstat(stream.fileno())) and len(contents) == info.st_size,
+            "Файл .env был заменён при чтении.",
+        )
+    allowed = {
+        "CLOUD_RU_API_KEY",
+        "COMPOSE_PROJECT_NAME",
+        "GIGABRIDGE_PORT",
+        "GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT",
+        "AMI_PORT",
+        "AMI_AUTO_COMPACT_TOKEN_LIMIT",
+        "AMI_UID",
+    }
+    for line in contents.decode("utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            name, separator, value = line.partition("=")
+            name = name.strip()
+            require(separator and name in allowed, "Файл .env должен содержать только параметры AMI.")
+            allowed.remove(name)
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                value = value[1:-1]
+            if name == "CLOUD_RU_API_KEY":
+                require(
+                    re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,8192}", value), "Проверьте значение ключа в .env."
+                )
+            if name == "AMI_UID":
+                require(re.fullmatch("[1-9][0-9]{0,9}", value), "Нужен положительный числовой AMI_UID.")
+    require("CLOUD_RU_API_KEY" not in allowed, "Не задан ключ Cloud.ru.")
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns, hashlib.sha256(contents).digest())
+
+
+def check_files():
+    for name in (
+        "compose.override.yaml",
+        "compose.override.yml",
+        "docker-compose.override.yaml",
+        "docker-compose.override.yml",
+    ):
+        require(
+            not os.path.lexists(ROOT / name),
+            "Обновление рассчитано на стандартный Compose без переопределений.",
+        )
+    return fingerprint(ROOT / ".env"), hashlib.sha256((ROOT / "compose.yaml").read_bytes()).digest()
+
+
+RESTRICTED_RUN = (
+    "docker",
+    "run",
+    "--rm",
+    "--pull",
+    "never",
+    "--network",
+    "none",
+    "--read-only",
+    "--cap-drop",
+    "ALL",
+    "--security-opt",
+    "no-new-privileges",
+)
+OLD_PROGRAM = ["/opt/gigabridge/gigabridge"]
+
+
+class Installation:
+    def __init__(self, recover=False):
+        self.env_file = ROOT / ".env"
+        self.snapshot = check_files()
+        self.recover = recover
+        config = json.loads(command("docker", "compose", "config", "--format", "json"))
+        self.project = config["name"]
+        self.service = config["services"]["bridge"]
+        self.port = int(self.service["environment"]["AMI_PORT"])
+        self.threshold = int(self.service["environment"]["AMI_AUTO_COMPACT_TOKEN_LIMIT"])
+        self.old_volume = self.project + "_bridge_state"
+        self.volume = config["volumes"]["bridge_state"]["name"]
+        self.tag = command("docker", "compose", "config", "--images").decode()
+        self.backup = self.project + "-ami-backup:0.0.1"
+        user = self.service["user"]
+        require(
+            self.tag == self.project + "-bridge" and re.fullmatch("[1-9][0-9]{0,9}:65532", user),
+            "Нужны штатный образ Compose и положительный числовой AMI_UID.",
+        )
+        uid = int(user.split(":")[0])
+        require(
+            uid < 4294967295 and self.volume in (self.old_volume, f"{self.old_volume}_u{uid}"),
+            "Неожиданный владелец тома адреса.",
+        )
+        self.container = service_id(include_stopped=recover)
+        current = inspect_one("container", self.container)
+        self.image = current["Image"]
+        self.legacy = current["Config"]["Entrypoint"] == OLD_PROGRAM
+        self.verify_container(current, self.legacy, self.image)
+        self.verify_volume(self.old_volume)
+        if recover:
+            require(not self.legacy, "Контейнер уже использует v0.0.1.")
+            # после сбоя служба может не отвечать, читаем исходный том без сети и без ключа
+            self.rollback_id = self.backup_image()
+            self.profile = self.backup_profile(self.rollback_id)
+            if self.volume != self.old_volume:
+                self.verify_volume(self.volume)
+                current_profile = command(
+                    *RESTRICTED_RUN,
+                    "--user",
+                    self.service["user"],
+                    "--env",
+                    f"AMI_PORT={self.port}",
+                    "--mount",
+                    f"type=volume,source={self.volume},target=/var/lib/ami,readonly",
+                    self.image,
+                    "config",
+                    "--default",
+                )
+                require(
+                    parse_profile(current_profile) == self.profile,
+                    "В томах AMI и v0.0.1 разные адреса. Возврат остановлен.",
+                )
+        else:
+            self.profile = read_profile(self.container, "gigabridge" if self.legacy else "ami")
+            check_listener(self.profile, self.port, self.threshold)
+
+    def verify_container(self, current, legacy, image):
+        labels = current["Config"]["Labels"]
+        directory = Path(labels["com.docker.compose.project.working_dir"])
+        require(
+            directory.resolve() == ROOT
+            and labels["com.docker.compose.project"] == self.project
+            and labels["com.docker.compose.service"] == "bridge",
+            "Контейнер принадлежит другой установке.",
+        )
+        require(
+            current["Image"] == image
+            and current["Config"]["Entrypoint"] == (OLD_PROGRAM if legacy else ["ami"]),
+            "ID или точка входа контейнера отличаются от проверенного образа.",
+        )
+        expected_ports = {f"{self.port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(self.port)}]}
+        require(
+            current["HostConfig"]["PortBindings"] == expected_ports,
+            "Публикация порта отличается от ожидаемой.",
+        )
+        if not legacy:
+            require(labels.get("org.opencontainers.image.version") == "0.1.0", "Неизвестная версия AMI.")
+        mount = "/var/lib/gigabridge" if legacy else "/var/lib/ami"
+        volume = self.old_volume if legacy else self.volume
+        require(
+            any(m.get("Name") == volume and m["Destination"] == mount for m in current["Mounts"]),
+            "У контейнера другой том с приватным адресом.",
+        )
+
+    def verify_volume(self, name):
+        volume = inspect_one("volume", name)
+        labels = volume["Labels"] or {}
+        require(
+            volume["Name"] == name
+            and volume["Driver"] == "local"
+            and not volume.get("Options")
+            and labels.get("com.docker.compose.project") == self.project
+            and labels.get("com.docker.compose.volume") == "bridge_state",
+            "Том не принадлежит этой установке.",
+        )
+
+    def verify_files(self):
+        require(
+            check_files() == self.snapshot, "Настройки изменились во время проверки. Повторите обновление."
+        )
+
+    def verify_unchanged(self):
+        self.verify_files()
+        require(
+            service_id(include_stopped=self.recover) == self.container,
+            "Контейнер изменился во время проверки. Повторите обновление.",
+        )
+
+    def backup_image(self):
+        backup = inspect_one("image", self.backup)
+        require(
+            backup["Config"]["Entrypoint"] == OLD_PROGRAM and backup["Config"]["User"] == "65532:65532",
+            "Не найден сохранённый образ v0.0.1.",
+        )
+        return backup["Id"]
+
+    def backup_profile(self, image):
+        raw = command(
+            *RESTRICTED_RUN,
+            "--user",
+            "65532:65532",
+            "--env",
+            f"GIGABRIDGE_PORT={self.port}",
+            "--mount",
+            f"type=volume,source={self.old_volume},target=/var/lib/gigabridge,readonly",
+            image,
+            "config",
+            "--default",
+        )
+        table = parse_profile(raw)
+        previous_route(table, self.port)
+        return table
+
+    def prepare_volume(self, candidate):
+        if self.volume == self.old_volume:
+            return
+        # другой UID не получает доступ к файлу 0600 прежнего владельца
+        if not command("docker", "volume", "inspect", self.volume, optional=True):
+            command(
+                "docker",
+                "volume",
+                "create",
+                "--label",
+                f"com.docker.compose.project={self.project}",
+                "--label",
+                "com.docker.compose.volume=bridge_state",
+                self.volume,
+            )
+        self.verify_volume(self.volume)
+        route = previous_route(self.profile, self.port)
+        command(
+            *RESTRICTED_RUN,
+            "-i",
+            "--user",
+            self.service["user"],
+            "--mount",
+            f"type=volume,source={self.volume},target=/var/lib/ami",
+            candidate,
+            "import-route",
+            data=route,
+        )
+
+    def candidate(self):
+        print("Сборка и проверка с томом только для чтения…", flush=True)
+        candidate = command("docker", "build", "--quiet", ".", timeout=1200).decode().splitlines()[-1]
+        image = inspect_one("image", candidate)
+        require(
+            image["Config"]["Labels"]["org.opencontainers.image.version"] == "0.1.0",
+            "Неожиданная версия собранного образа.",
+        )
+        candidate = image["Id"]
+        self.verify_unchanged()
+        self.prepare_volume(candidate)
+        self.verify_files()
+        name = "ami-preflight-" + secrets.token_hex(8)
+        require("," not in str(self.env_file), "Путь к проекту содержит запятую.")
+        identifier = command(
+            "docker",
+            "run",
+            "-d",
+            "--pull",
+            "never",
+            "--name",
+            name,
+            "--init",
+            "--network",
+            "none",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--user",
+            self.service["user"],
+            "--tmpfs",
+            "/tmp:rw,noexec,nosuid,nodev,size=32m",
+            "--mount",
+            f"type=bind,source={self.env_file},target=/run/secrets/ami.env,readonly",
+            "--mount",
+            f"type=volume,source={self.volume},target=/var/lib/ami,readonly",
+            "--env",
+            f"AMI_PORT={self.port}",
+            "--env",
+            f"AMI_AUTO_COMPACT_TOKEN_LIMIT={self.threshold}",
+            candidate,
+        ).decode()
+        try:
+            for _ in range(20):
+                if command("docker", "exec", identifier, "ami", "health", optional=True):
+                    break
+                if not inspect_one("container", identifier)["State"]["Running"]:
+                    raise UpdateError(
+                        "Кандидат остановлен. Проверьте права .env и тома. Прежний контейнер работает."
+                    )
+                time.sleep(0.25)
+            else:
+                raise UpdateError("Кандидат не ответил вовремя. Прежний контейнер работает.")
+            require(self.profile == read_profile(identifier, "ami"), "Новая служба изменила приватный адрес.")
+        finally:
+            command("docker", "rm", "-f", identifier)
+        return candidate
+
+    def check_result(self, program, image):
+        current = service_id()
+        self.verify_container(inspect_one("container", current), program == "gigabridge", image)
+        self.verify_files()
+        table = read_profile(current, program)
+        require(table == self.profile, "Изменился адрес или профиль модели.")
+        check_listener(table, self.port, self.threshold)
+
+    def restore(self, manifest):
+        self.verify_files()
+        self.verify_volume(self.old_volume)
+        backup = self.backup_image()
+        require(
+            backup == self.rollback_id and self.backup_profile(backup) == self.profile,
+            "Резервный образ или адрес изменился.",
+        )
+        command("docker", "tag", backup, self.tag)
+        # сборка запрещена, используется только сохраненный локальный образ предыдущей версии
+        command(
+            "docker",
+            "compose",
+            "-p",
+            self.project,
+            "-f",
+            "-",
+            "up",
+            "-d",
+            "--no-build",
+            "--pull",
+            "never",
+            "--force-recreate",
+            "--wait",
+            "--wait-timeout",
+            "120",
+            "bridge",
+            data=manifest,
+            timeout=160,
+            environment={
+                "GIGABRIDGE_PORT": str(self.port),
+                "GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT": str(self.threshold),
+            },
+        )
+        self.check_result("gigabridge", backup)
+
+    def upgrade(self, check_only=False):
+        if not self.legacy:
+            print("AMI v0.1.0 уже работает. Адрес и каталог проверены.")
+            return
+        manifest = previous_manifest()
+        candidate = self.candidate()
+        self.verify_unchanged()
+        if check_only:
+            print("PASS: прежний адрес сохранён, работающая служба не заменялась.")
+            return
+        saved = command("docker", "image", "inspect", "--format", "{{.Id}}", self.backup, optional=True)
+        require(
+            not saved or saved.decode() == self.image, "Метка резервного образа уже занята другой сборкой."
+        )
+        command("docker", "tag", self.image, self.backup)
+        self.rollback_id = self.image
+        require(
+            self.backup_image() == self.image and self.backup_profile(self.image) == self.profile,
+            "Не подтверждён возврат к прежнему образу и адресу.",
+        )
+        self.verify_unchanged()
+        print("Кандидат готов. Переключение службы bridge…", flush=True)
+        try:
+            command("docker", "tag", candidate, self.tag)
+            command(
+                "docker",
+                "compose",
+                "up",
+                "-d",
+                "--no-build",
+                "--pull",
+                "never",
+                "--force-recreate",
+                "--wait",
+                "--wait-timeout",
+                "45",
+                "bridge",
+                timeout=90,
+            )
+            self.check_result("ami", candidate)
+        except (Exception, KeyboardInterrupt):
+            try:
+                self.restore(manifest)
+            except (Exception, KeyboardInterrupt):
+                raise UpdateError(
+                    "Обновление и автоматический возврат не завершились. Сохраните том и проверьте Docker."
+                ) from None
+            raise UpdateError("Обновление не прошло проверку. Восстановлена v0.0.1.") from None
+        print("PASS: AMI v0.1.0, сохранены .env, адрес и каталог модели.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("operation", choices=("check", "upgrade", "rollback"))
+    args = parser.parse_args()
+    try:
+        installation = Installation(recover=args.operation == "rollback")
+        if args.operation == "rollback":
+            installation.verify_unchanged()
+            installation.restore(previous_manifest())
+            print("Восстановлена v0.0.1. Не экспортируйте контейнер, в архив может попасть ключ.")
+        else:
+            installation.upgrade(check_only=args.operation == "check")
+    except UpdateError as error:
+        print(error, file=sys.stderr)
+        return 1
+    except (OSError, ValueError, KeyError, IndexError, TypeError, http.client.HTTPException):
+        print("Проверьте версию, пометки проекта, права и локальный порт. Том не удалён.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

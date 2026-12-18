@@ -1,81 +1,105 @@
-# GNU Make 3.81+ (macOS / Linux). Only Compose reads .env.
+# GNU Make 3.81+ для macOS и Linux
 .DEFAULT_GOAL := help
 SHELL := /bin/sh
 PYTHON ?= python3
 DIST ?= dist
-BRIDGE := docker compose exec -T bridge gigabridge
+CLI ?= codex
+BUNDLED := /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+APP_SERVER ?= $(if $(wildcard $(BUNDLED)),$(BUNDLED),$(CLI))
+AMI := docker compose exec -T bridge ami
 
 .PHONY: help init desktop cli up down restart rebuild status logs health config
-.PHONY: smoke smoke-tools smoke-search test test-compose test-codex check package
+.PHONY: upgrade-check upgrade rollback smoke smoke-tools smoke-search
+.PHONY: test test-unit test-dotnet test-compose test-codex test-upgrade check package
 
 help: ## Показать команды
-	@awk 'BEGIN { FS = ":.*## " } /^##@ / { print "\n" substr($$0, 5) } /^[a-z][a-z-]*:.*## / { printf "  make %-14s %s\n", $$1, $$2 }' Makefile
+	@awk 'BEGIN { FS = ":.*## " } /^##@ / { print "\n" substr($$0, 5) } /^[a-z][a-z-]*:.*## / { printf "  make %-16s %s\n", $$1, $$2 }' Makefile
 
 ##@ Установка и подключение Codex
-init: ## Создать приватный .env из шаблона, сохранив существующий файл
+init: ## Создать закрытый .env, сохранив существующий файл
 	@set -eu; \
 	if [ -L .env ] || { [ -e .env ] && [ ! -f .env ]; }; then \
 		printf '%s\n' 'Ожидался обычный файл .env.' >&2; exit 1; \
 	elif [ -f .env ]; then \
 		printf '%s\n' 'Существующий .env оставлен без изменений.'; \
 	else \
-		umask 077; set -C; cat .env.example > .env; \
-		printf '%s\n' 'Вставьте CLOUD_RU_API_KEY в .env и выполните make desktop или make cli.'; \
+		umask 077; set -C; \
+		{ cat .env.example; \
+		  if [ "$$(uname -s)" = Linux ] && [ "$$(id -u)" != 0 ]; then printf 'AMI_UID=%s\n' "$$(id -u)"; fi; \
+		} > .env; \
+		printf '%s\n' 'Укажите CLOUD_RU_API_KEY в .env и выполните make desktop или make cli.'; \
 	fi
 
-desktop: up ## Запустить шлюз и подключить Codex Desktop
-	@sh connect-codex.sh desktop
+desktop: up ## Добавить провайдера в Codex Desktop
+	@$(PYTHON) -B tools/connect_codex.py desktop
 
-cli: up ## Запустить шлюз и создать профиль для codex --profile gigabridge
-	@sh connect-codex.sh cli
+cli: up ## Создать профиль для codex --profile ami
+	@$(PYTHON) -B tools/connect_codex.py cli
 
-##@ Управление шлюзом
-up: ## Запустить в фоне и дождаться готовности
+##@ Обновление работающей установки v0.0.1
+upgrade-check: ## Проверить новую сборку без остановки прежней
+	@$(PYTHON) -B tools/upgrade.py check
+
+upgrade: ## Обновить с проверкой адреса и автоматическим возвратом при сбое
+	@$(PYTHON) -B tools/upgrade.py upgrade
+
+rollback: ## Вернуть локальный образ v0.0.1, в нём есть риск экспорта ключа
+	@$(PYTHON) -B tools/upgrade.py rollback
+
+##@ Управление службой
+up: ## Запустить и дождаться готовности
 	docker compose up -d --wait
 
-down: ## Остановить шлюз и сохранить том с приватным адресом
+down: ## Остановить службу и сохранить том с адресом
 	docker compose down
 
-restart: ## Пересоздать контейнер после смены ключа в .env
+restart: ## Пересоздать контейнер после смены ключа или порога
 	docker compose up -d --force-recreate --wait
 
-rebuild: ## Пересобрать образ после изменения кода и запустить шлюз
+rebuild: ## Пересобрать текущую версию после изменения исходников
 	docker compose up -d --build --wait
 
-status: ## Показать состояние контейнера
+status: ## Показать состояние
 	docker compose ps --all
 
-logs: ## Показать последние 40 строк журнала
+logs: ## Последние 40 строк
 	docker compose logs --tail=40 bridge
 
-health: ## Проверить локальный шлюз и адаптер без обращения к модели
-	@$(BRIDGE) health
+health: ## Проверить локальный API без запроса в облако
+	@$(AMI) health
 
-config: ## Вывести приватный блок TOML для ручной настройки Desktop
-	@$(BRIDGE) config
+config: ## Вывести приватный блок TOML для ручного подключения Desktop
+	@$(AMI) config
 
 ##@ Реальные запросы в Cloud.ru расходуют квоту
 smoke: ## Проверить текстовый ответ (1 запрос)
-	@$(BRIDGE) smoke
+	@$(AMI) smoke
 
-smoke-tools: ## Проверить вызов функции и её результат (3 запроса)
-	@$(BRIDGE) smoke --tools
+smoke-tools: ## Проверить текст, вызов функции и возврат результата (3 запроса)
+	@$(AMI) smoke --tools
 
-smoke-search: ## Проверить поиск инструмента и его вызов (3 запроса)
-	@$(BRIDGE) smoke --search
+smoke-search: ## Проверить поиск, вызов и возврат результата (3 запроса)
+	@$(AMI) smoke --search
 
-##@ Разработка без ключа Cloud.ru
-test: ## Выполнить модульные тесты
+##@ Разработка и проверка без ключа Cloud.ru
+test: test-unit test-dotnet ## Проверить вспомогательные программы и C#
+
+test-unit: ## Проверить настройку профилей, реле и упаковку
 	$(PYTHON) -B -m unittest discover -s tests -v
 
-test-compose: ## Проверить установку с временным Docker-проектом и имитацией модели
-	$(PYTHON) -B tests/probe_compose.py
+test-dotnet: ## Выполнить тесты C# в SDK из Dockerfile
+	docker build --target checks --progress plain .
 
-test-codex: ## Проверить каталог и поиск инструментов в установленном Codex
-	$(PYTHON) -B tests/probe_codex_search.py --legacy
-	$(PYTHON) -B tests/probe_codex_picker.py
+test-compose: ## Прогнать протокол, нагрузку, смену ключа и проверку экспорта
+	$(PYTHON) -Bu tests/probe_compose.py
 
-check: test test-compose ## Запустить модульные тесты и проверку Docker Compose
+test-codex: ## Прогнать стенд с установленными Codex CLI и app-server
+	$(PYTHON) -Bu tests/probe_compose.py --codex "$(CLI)" --app-server "$(APP_SERVER)"
 
-package: ## Создать папку исходников, ZIP и SHA-256 (по умолчанию в dist/)
+test-upgrade: ## Проверить обновление и откат с v0.0.1 из локальной истории Git
+	$(PYTHON) -Bu tests/probe_upgrade.py
+
+check: test test-compose ## Выполнить автономные проверки без установленного Codex
+
+package: ## Создать каталог исходников, ZIP и SHA-256
 	$(PYTHON) -B tools/package.py --output "$(DIST)"

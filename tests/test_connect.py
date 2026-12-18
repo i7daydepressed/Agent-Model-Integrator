@@ -27,7 +27,7 @@ wire_api = "responses"
 MARKER = 'experimental_bearer_token = "ami-loopback"\n'
 COMMAND = "compose exec -T bridge ami "
 # в PATH тестового процесса будет только каталог с этой заглушкой
-DOCKER = r'''#!/bin/sh
+DOCKER = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$CALLS"
 printf 'leak-value\n' >&2
 case "$*" in
@@ -40,7 +40,7 @@ case "$*" in
         printf '%s' "$SETTINGS" ;;
     *) exit 2 ;;
 esac
-'''
+"""
 
 
 class ConnectTests(unittest.TestCase):
@@ -58,11 +58,22 @@ class ConnectTests(unittest.TestCase):
 
     def invoke(self, mode, settings="", code=0, **overrides):
         self.calls.unlink(missing_ok=True)
-        env = dict(HOME=str(self.root), CODEX_HOME=str(self.home), PATH=str(self.root),
-                   SETTINGS=settings, CALLS=str(self.calls))
+        env = dict(
+            HOME=str(self.root),
+            CODEX_HOME=str(self.home),
+            PATH=str(self.root),
+            SETTINGS=settings,
+            CALLS=str(self.calls),
+        )
         env.update(overrides)
-        result = subprocess.run([sys.executable, "-IB", str(SCRIPT), mode], cwd=self.root,
-                                env=env, capture_output=True, text=True, timeout=10)
+        result = subprocess.run(
+            [sys.executable, "-IB", str(SCRIPT), mode],
+            cwd=self.root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
         output = result.stdout + result.stderr
         for text in ("leak-value", "/giga-", "/ami-", "ami-loopback", "Traceback"):
             self.assertNotIn(text, output)
@@ -104,15 +115,18 @@ class ConnectTests(unittest.TestCase):
                 self.assertEqual(parsed["model_provider"], "openai")
                 self.assertEqual(parsed["model_providers"][PROVIDER]["base_url"], base)
                 self.assertEqual(stat.S_IMODE(self.main.stat().st_mode), 0o600)
-                backup, = self.home.glob("config.toml.before-ami.*")
+                (backup,) = self.home.glob("config.toml.before-ami.*")
                 self.assertEqual(backup.read_bytes(), initial)
                 self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
                 backup.unlink()
 
     def test_semantic_match_preserves_format_and_other_settings(self):
         self.home.mkdir()
-        original = ('model = "other"\n' + BLOCK.replace(' = ', '=').replace('"', "'")
-                    + '# keep\n[features]\napps = false\n')
+        original = (
+            'model = "other"\n'
+            + BLOCK.replace(" = ", "=").replace('"', "'")
+            + "# keep\n[features]\napps = false\n"
+        )
         self.main.write_text(original)
         self.invoke("desktop", BLOCK)
         self.assertEqual(self.main.read_text(), original)
@@ -151,9 +165,14 @@ class ConnectTests(unittest.TestCase):
 
     def test_desktop_conflicts_do_not_change_contents_or_mode(self):
         self.home.mkdir()
-        for original in (BLOCK + MARKER, BLOCK.replace("/models", "/other"),
-                         BLOCK.replace(":4080", ":4081"), 'model_providers = {}',
-                         "broken = leak-value", BLOCK + BLOCK):
+        for original in (
+            BLOCK + MARKER,
+            BLOCK.replace("/models", "/other"),
+            BLOCK.replace(":4080", ":4081"),
+            "model_providers = {}",
+            "broken = leak-value",
+            BLOCK + BLOCK,
+        ):
             with self.subTest(original=original[:20]):
                 self.main.write_text(original)
                 self.main.chmod(0o644)
@@ -164,10 +183,14 @@ class ConnectTests(unittest.TestCase):
 
     def test_reject_untrusted_settings_before_creating_home(self):
         bad_blocks = (
-            BLOCK.replace("127.0.0.1", "example.com"), BLOCK.replace(":4080", ":65536"),
-            BLOCK.replace("a" * 48, "a" * 32), BLOCK.replace("/models", "/elsewhere"),
-            BLOCK.replace("responses", "chat"), BLOCK + MARKER,
-            BLOCK + 'env_key = "leak-value"', 'bad = leak-value',
+            BLOCK.replace("127.0.0.1", "example.com"),
+            BLOCK.replace(":4080", ":65536"),
+            BLOCK.replace("a" * 48, "a" * 32),
+            BLOCK.replace("/models", "/elsewhere"),
+            BLOCK.replace("responses", "chat"),
+            BLOCK + MARKER,
+            BLOCK + 'env_key = "leak-value"',
+            "bad = leak-value",
         )
         for block in bad_blocks:
             self.invoke("desktop", DEFAULT + block, code=1)
@@ -195,9 +218,11 @@ class ConnectTests(unittest.TestCase):
             if original is not None:
                 self.main.write_text(original)
                 self.main.chmod(0o644)
-            self.invoke("desktop", DEFAULT + BLOCK if original is None else BLOCK,
-                        code=1, RACE="changed = true")
+            self.invoke(
+                "desktop", DEFAULT + BLOCK if original is None else BLOCK, code=1, RACE="changed = true"
+            )
             self.assertEqual(self.main.read_text(), "changed = true")
+            self.assertFalse(list(self.home.glob("config.toml.before-ami.*")))
             if original is not None:
                 self.assertEqual(stat.S_IMODE(self.main.stat().st_mode), 0o644)
 

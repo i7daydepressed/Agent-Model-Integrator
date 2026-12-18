@@ -1,3 +1,4 @@
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -140,7 +141,11 @@ internal sealed class ModelProbe(HttpClient client)
             reasoning = new { effort = "none" }
         };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
-        using HttpResponseMessage response = await client.PostAsJsonAsync("responses", payload, timeout.Token);
+        // локальный вход ограничивает тело по Content-Length до разбора истории
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(payload);
+        using var content = new ByteArrayContent(bytes);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        using HttpResponseMessage response = await client.PostAsync("responses", content, timeout.Token);
         response.EnsureSuccessStatusCode();
         await using Stream stream = await response.Content.ReadAsStreamAsync(timeout.Token);
         using var reader = new StreamReader(stream);

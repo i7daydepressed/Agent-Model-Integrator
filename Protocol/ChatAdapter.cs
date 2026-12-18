@@ -16,6 +16,7 @@ internal sealed record PreparedChatRequest(
     bool Streaming,
     string Alias,
     IReadOnlyDictionary<string, ToolName> Names,
+    IReadOnlySet<string> PreviousCalls,
     string ToolChoice,
     string? SelectedTool,
     bool AllowParallelCalls,

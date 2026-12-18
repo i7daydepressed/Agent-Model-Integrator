@@ -8,14 +8,15 @@ internal enum CacheConvention
 }
 
 // исходные показания и результат пересчета имеют разные типы
-internal sealed record ProviderUsage(long Input, long Cached, long Output, long Total);
-internal sealed record ClientUsage(long Input, long Cached, long Output, long Total);
+internal sealed record ProviderUsage(long Input, long Cached, long Output, long Total, long? Reasoning = null);
+internal sealed record ClientUsage(long Input, long Cached, long Output, long Total, long? Reasoning = null);
 
 internal static class TokenAccounting
 {
     public static ClientUsage Normalize(ProviderUsage raw, CacheConvention convention)
     {
-        if (raw.Input < 0 || raw.Cached < 0 || raw.Output < 0 || raw.Total < 0)
+        if (raw.Input < 0 || raw.Cached < 0 || raw.Output < 0 || raw.Total < 0 ||
+            raw.Reasoning is < 0 || raw.Reasoning > raw.Output)
         {
             throw new InvalidDataException("upstream_usage");
         }
@@ -49,7 +50,7 @@ internal static class TokenAccounting
             }
 
             long total = fullInput + raw.Output;
-            return new ClientUsage(fullInput, raw.Cached, raw.Output, total);
+            return new ClientUsage(fullInput, raw.Cached, raw.Output, total, raw.Reasoning);
         }
     }
 }

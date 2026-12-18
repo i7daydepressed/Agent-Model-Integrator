@@ -44,7 +44,8 @@ internal sealed class LocalAddress
         }
         if (!info.Exists && allowCreation)
         {
-            CreateAddress(file);
+            string routeId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24));
+            CreateAddress(file, "ami-" + routeId);
             info.Refresh();
         }
 
@@ -63,14 +64,30 @@ internal sealed class LocalAddress
         return value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     }
 
-    private static void CreateAddress(string file)
+    public static void ImportLegacy(int port, string route, string file = StateFile)
+    {
+        if (route.Length is not (32 or 48) || !IsHex(route))
+        {
+            throw new InvalidDataException();
+        }
+        if (!File.Exists(file))
+        {
+            CreateAddress(file, route);
+        }
+
+        LocalAddress existing = Load(port, allowCreation: false, file);
+        if (existing.Prefix != "/giga-" + route + "/v1")
+        {
+            throw new InvalidDataException();
+        }
+    }
+
+    private static void CreateAddress(string file, string route)
     {
         if (OperatingSystem.IsWindows())
         {
             throw new PlatformNotSupportedException();
         }
-        byte[] random = RandomNumberGenerator.GetBytes(24);
-        string route = "ami-" + Convert.ToHexStringLower(random);
         string temporary = file + "." + Path.GetRandomFileName();
         var options = new FileStreamOptions
         {

@@ -1,253 +1,329 @@
-"""Build a disposable Compose project. No Cloud.ru key or inference is required."""
+"""Проверяет собранный AMI в отдельном проекте Compose с локальным TLS-имитатором."""
+
 import argparse
+import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
-import queue
+import re
 import secrets
 import shutil
 import socket
+import ssl
 import subprocess
+import sys
 import tempfile
+import time
 import tomllib
 from urllib.parse import urlsplit
 
+from ami_regression_cases import run_cases
+from check_responses import run_tests
+from check_container import check_sandbox
+from check_load import check_history, check_queues
+
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("compose.yaml", "Dockerfile", ".dockerignore", ".env.example", "connect-codex.sh", "container_runtime.py",
-         "gigabridge.py", "response_usage.py", "smoke.py", "litellm.yaml",
-         "upstream_audit/sitecustomize.py", "upstream_audit/stream_shape.py")
 PROVIDER = "gigachat-4-708b"
 
 
 def check(condition, message):
     if not condition:
-        raise RuntimeError(message)
+        raise AssertionError(message)
 
 
-def check_setup(folder, env, profile, cli):
-    with tempfile.TemporaryDirectory(prefix="synthetic home ") as tmp:
-        home = Path(tmp) / "custom codex"
-        isolated = dict(env, HOME=tmp, CODEX_HOME=str(home),
-                        DOCKER_CONFIG=env.get("DOCKER_CONFIG", str(Path.home() / ".docker")))
-        def connect(*flags, expect=0):
-            result = subprocess.run(["sh", "connect-codex.sh", *flags], env=isolated, cwd=folder,
-                                    capture_output=True, text=True, timeout=20)
-            check(result.returncode == expect, "Unexpected Codex setup status")
-            check("/giga-" not in result.stdout + result.stderr, "Setup printed a private URL")
-
-        config = home / "config.toml"
-        connect()
-        connect()
-        check(config.read_text() == profile and (config.stat().st_mode & 0o077) == 0,
-              "Unexpected new Desktop config or permissions")
-        original = b'model_provider = "openai"\n# preserve this comment\n[features]\napps = false'
-        config.write_bytes(original)
-        config.chmod(0o644)
-        connect()
-        after = config.read_bytes()
-        parsed = tomllib.loads(after.decode())
-        backup, = home.glob("config.toml.before-gigabridge.*")
-        check(after.startswith(original) and parsed["model_provider"] == "openai"
-              and PROVIDER in parsed["model_providers"] and backup.read_bytes() == original
-              and backup.stat().st_mode & 0o077 == 0, "Existing configuration not preserved")
-        check(config.stat().st_mode & 0o077 == 0, "Private route added to a shared config")
-        config.chmod(0o644)
-        connect()
-        check(config.read_bytes() == after and config.stat().st_mode & 0o077 == 0,
-              "Repeated setup duplicated the provider or left the route readable")
-        other = after.replace(b"127.0.0.1", b"localhost")
-        config.write_bytes(other)
-        config.chmod(0o644)
-        connect(expect=1)
-        check(config.read_bytes() == other and config.stat().st_mode & 0o777 == 0o644,
-              "Conflicting config content or permissions changed")
-        connect("cli")
-        connect("cli")
-        check((home / "gigabridge.config.toml").read_text() == cli and config.read_bytes() == other,
-              "CLI settings leaked into Desktop")
-        print("PASS: new and existing configs, private backup, duplicate and conflict handling")
+def random_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
-def check_routes(url, expected_compact_limit):
-    def request(path, body=None, **headers):
-        conn = http.client.HTTPConnection("127.0.0.1", url.port, timeout=6)
+def local_environment():
+    allowed = (
+        "PATH",
+        "HOME",
+        "DOCKER_HOST",
+        "DOCKER_CONFIG",
+        "DOCKER_CONTEXT",
+        "DOCKER_CERT_PATH",
+        "DOCKER_TLS_VERIFY",
+        "XDG_RUNTIME_DIR",
+        "TMPDIR",
+    )
+    return {key: os.environ[key] for key in allowed if key in os.environ}
+
+
+class Sandbox:
+    def __init__(self, root):
+        self.root = root
+        self.mock = root / "fixture"
+        self.env = local_environment()
+        self.env["CODEX_HOME"] = str(root / "test-home")
+        self.project = "ami-test-" + secrets.token_hex(6)
+        self.port = random_port()
+        self.cloud_port = random_port()
+        while self.cloud_port == self.port:
+            self.cloud_port = random_port()
+        self.markers = []
+        self.uid = os.getuid() if sys.platform.startswith("linux") else 65532
+        check(self.uid > 0, "Запускайте тесты от непривилегированного пользователя")
+
+    def command(self, *args, timeout=60, stdin=None):
+        result = subprocess.run(
+            args, cwd=self.root, env=self.env, input=stdin, capture_output=True, timeout=timeout, check=False
+        )
+        if result.returncode:
+            # stderr может содержать поля команды или полный URL
+            name = " ".join(map(str, args[:3]))
+            raise RuntimeError(f"{name}: exit {result.returncode}")
+        return result.stdout
+
+    def compose(self, *args, timeout=120):
+        return self.command("docker", "compose", *args, timeout=timeout)
+
+    def ami(self, *args):
+        return self.compose("exec", "-T", "bridge", "ami", *args)
+
+    def prepare(self):
+        self.mock.mkdir()
+        for name in (
+            "compose.yaml",
+            "Dockerfile",
+            ".dockerignore",
+            ".env.example",
+            "AgentModelIntegrator.csproj",
+            "Program.cs",
+            "appsettings.json",
+            "tools/connect_codex.py",
+            "tests/Ami.Tests.csproj",
+            "tests/UnitTests.cs",
+        ):
+            target = self.root / name
+            target.parent.mkdir(exist_ok=True)
+            shutil.copyfile(ROOT / name, target)
+        for folder in ("Api", "Codex", "Configuration", "Protocol", "Services"):
+            destination = self.root / folder
+            destination.mkdir()
+            for source in (ROOT / folder).glob("*.cs"):
+                shutil.copyfile(source, destination / source.name)
+        for name in ("fixture_cloud.py", "ami_regression_cases.py"):
+            shutil.copyfile(ROOT / "tests" / name, self.mock / name)
+
+        self.command(
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-days",
+            "1",
+            "-nodes",
+            "-keyout",
+            "fixture/test.key",
+            "-out",
+            "fixture/test.crt",
+            "-subj",
+            "/CN=foundation-models.api.cloud.ru",
+            "-addext",
+            "subjectAltName=DNS:foundation-models.api.cloud.ru,IP:127.0.0.1",
+        )
+        self.mock.joinpath("test.crt").chmod(0o644)
+        self.tls = ssl.create_default_context(cafile=str(self.mock / "test.crt"))
+
+        # для приложения это тот же адрес HTTPS, имя существует только во внутренней сети
+        self.env["FIXTURE_UID"] = str(os.getuid())
+        self.env["FIXTURE_PORT"] = str(self.cloud_port)
+        shutil.copyfile(ROOT / "tests/compose.test.yaml", self.root / "compose.override.yaml")
+        shutil.copyfile(ROOT / "tests/local_forwarder.py", self.root / "local_forwarder.py")
+        settings = json.loads((self.root / "appsettings.json").read_bytes())
+        self.settings = settings
+        self.save_settings()
+        self.new_key()
+
+    def save_settings(self):
+        destination = self.root / "test-settings.json"
+        destination.write_text(json.dumps(self.settings))
+        destination.chmod(0o644)
+
+    def new_key(self, limit=258000):
+        marker = "test-" + secrets.token_hex(24)
+        self.markers.append(marker.encode())
+        expected = hashlib.sha256(("Bearer " + marker).encode()).hexdigest()
+        (self.mock / "expected.sha256").write_text(expected)
+        configuration = self.root / ".env"
+        configuration.write_text(
+            f"CLOUD_RU_API_KEY={marker}\nCOMPOSE_PROJECT_NAME={self.project}\n"
+            f"AMI_PORT={self.port}\nAMI_AUTO_COMPACT_TOKEN_LIMIT={limit}\nAMI_UID={self.uid}\n"
+        )
+        configuration.chmod(0o600)
+
+    def stats(self):
+        conn = http.client.HTTPSConnection("127.0.0.1", self.cloud_port, timeout=5, context=self.tls)
         try:
-            if body is None:
-                conn.request("GET", path, headers=headers)
-            else:
-                conn.request("POST", path, json.dumps(body), headers)
+            conn.request("GET", "/stats")
             response = conn.getresponse()
-            return response.status, response.read()
+            check(response.status == 200, "Сбой счётчика имитатора")
+            return json.loads(response.read())
         finally:
             conn.close()
 
-    path = url.path + "/models"
-    for target, headers in [("/v1/models", {}), (path, {"Origin": "https://invalid.example"}),
-                            (path, {"Host": "invalid.example"})]:
-        check(request(target, **headers)[0] == 404, "An unauthorized route was accepted")
-    status, raw = request(path)
-    check(status == 200, "Missing published model catalog")
-    model, = json.loads(raw)["models"]
-    check(model["slug"] == "giga4-708b" and model["supports_search_tool"]
-          and model["default_reasoning_level"] == "none", "Wrong model catalog")
-    check(model["auto_compact_token_limit"] == expected_compact_limit
-          and model["context_window"] * model["effective_context_window_percent"] // 100 == 950_000,
-          "Wrong compaction threshold or effective context window")
-    # Only send requests destined for local rejection to the production configuration.
-    for body, code in [({"model": "unrelated"}, "unsupported_model"),
-                       ({"model": "giga4-708b", "tools": [
-                           {"type": "function", "name": "fixture", "description": "x" * 262144}]},
-                        "inline_tools_limit")]:
-        status, raw = request(url.path + "/responses", body)
-        check(status == 400 and json.loads(raw)["error"]["code"] == code, "Missing local guard")
+    def profile(self):
+        doc = tomllib.loads(self.ami("config", "--default").decode())
+        provider = doc["model_providers"][PROVIDER]
+        base = provider["base_url"]
+        check(re.fullmatch(rf"http://127\.0\.0\.1:{self.port}/ami-[a-f0-9]{{48}}/v1", base), "Неверный адрес")
+        check(provider["model_catalog_url"] == base + "/models", "Неверный каталог")
+        check("experimental_bearer_token" not in provider, "Маркер CLI в Desktop")
+        return base
 
-
-def check_codex(binary, profile, *, desktop):
-    from probe_codex_search import add_mock_mcp
-    with tempfile.TemporaryDirectory() as home:
-        root = Path(home)
-        cwd = root / "empty"
-        cwd.mkdir()
-        (root / ("config.toml" if desktop else "gigabridge.config.toml")).write_text(profile)
-        add_mock_mcp(root)
-        env = {"HOME": home, "CODEX_HOME": home, "TMPDIR": home, "LANG": "en_US.UTF-8",
-               "PATH": os.environ["PATH"]}
-        args = [] if desktop else ["--profile", "gigabridge"]
-        result = subprocess.run([binary, "exec", *args, "--skip-git-repo-check", "--sandbox",
-                                 "read-only", "--output-last-message", str(root / "reply"), "17 + 26"],
-                                cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
-        check(result.returncode == 0 and (root / "reply").read_text().strip() == "43",
-              "Isolated Codex did not receive the synthetic answer")
-        windows = {row["payload"]["info"].get("model_context_window")
-                   for f in root.glob("sessions/**/*.jsonl") for line in f.read_text().splitlines()
-                   if (row := json.loads(line)).get("payload", {}).get("type") == "token_count"
-                   and row["payload"].get("info")}
-        check(950_000 in windows, "Codex did not use the expected context window")
-        print(f"PASS: Codex {'Desktop binary' if desktop else 'CLI profile'} → Compose → fixture, 950000")
-
-
-def check_second_provider(binary, provider):
-    """Check the actual Desktop app-server with an existing, different default."""
-    from probe_codex_picker import rpc_client
-    with tempfile.TemporaryDirectory() as home:
-        original = 'model_provider = "openai"\nmodel_reasoning_effort = "medium"\n'
-        (Path(home) / "config.toml").write_text(original + provider)
-        env = {"HOME": home, "CODEX_HOME": home, "TMPDIR": home,
-               "PATH": os.environ["PATH"], "LANG": "en_US.UTF-8"}
-        with subprocess.Popen([binary, "app-server", "--listen", "stdio://"], cwd=home, env=env,
-                              text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL) as proc:
+    def start(self):
+        self.compose("up", "-d", "--build", "--wait", timeout=600)
+        before = time.monotonic()
+        while True:
             try:
-                call = rpc_client(proc, queue.Queue())
-                call("experimentalFeature/enablement/set", {"enablement": {"api_key_model_discovery": False}})
-                page = call("model/list", {"modelProvider": PROVIDER, "limit": 50})
-                model, = [m for m in page["data"] if not m["hidden"]]
-                check((model["model"], model["defaultReasoningEffort"]) == ("giga4-708b", "none"),
-                      "Incorrect secondary model or effort")
-                params = {"cwd": home, "ephemeral": True, "sandbox": "read-only",
-                          "modelProvider": PROVIDER, "model": model["model"]}
-                inherited = call("thread/start", params)["reasoningEffort"]
-                selected = call("thread/start", dict(params, config={"model_reasoning_effort": "none"}))
-                check((selected["modelProvider"], selected["model"], selected["reasoningEffort"])
-                      == (PROVIDER, "giga4-708b", "none"), "Wrong secondary model at thread start")
-                print(f"PASS: Desktop with OpenAI default, implicit effort={inherited}, explicit=none")
-            finally:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+                self.stats()
+                break
+            except (OSError, http.client.HTTPException):
+                if time.monotonic() - before > 10:
+                    raise
+                time.sleep(0.1)
+        self.ami("health")
+        self.base = self.profile()
+        self.reject_root()
+
+    def reject_root(self):
+        # проверка без доступа к ключу, сети или тому
+        image = self.compose("images", "-q", "bridge").decode().strip()
+        marker = subprocess.run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--pull",
+                "never",
+                "--network",
+                "none",
+                "--user",
+                "0:65532",
+                "--cap-drop",
+                "ALL",
+                image,
+                "serve",
+            ],
+            cwd=self.root,
+            env=self.env,
+            capture_output=True,
+            timeout=15,
+        )
+        check(
+            marker.returncode == 1 and "непривилегированного".encode() in marker.stderr,
+            "Служба должна отклонить UID 0 до чтения ключа",
+        )
+
+    def add_routes(self):
+        for name in ("fixture-a", "fixture-b"):
+            route = dict(
+                self.settings["Routes"][0],
+                Alias=name,
+                DisplayName=name,
+                ProviderModel=name,
+                ParallelRequests=2,
+                QueueLength=2,
+            )
+            self.settings["Routes"].append(route)
+        self.settings["ActiveRequests"] = 3
+        self.settings["RequestTimeoutSeconds"] = 3
+        self.save_settings()
+        self.recreate()
+
+    def recreate(self):
+        self.compose("up", "-d", "--no-deps", "--force-recreate", "--wait", "bridge")
+        check(self.profile() == self.base, "Адрес изменился при пересоздании")
+
+    def cleanup(self):
+        self.compose("down", "--volumes", "--rmi", "local", "--timeout", "3")
 
 
-def run(folder, args):
-    for name in FILES:
-        (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / name, folder / name)
-        (folder / name).chmod(0o600)  # A restrictive host umask must not break non-root startup.
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    key = "local-fixture-" + secrets.token_hex(16)
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("COMPOSE_", "GIGABRIDGE_", "CLOUD_RU_"))}
-    project = "gbtest-" + secrets.token_hex(6)
-    env["COMPOSE_PROJECT_NAME"] = project  # Also used by connect-codex.sh.
-    base = ["docker", "compose", "-p", project]
+def check_client(sandbox):
+    home = Path(sandbox.env["CODEX_HOME"])
+    for mode, name in (("desktop", "config.toml"), ("cli", "ami.config.toml")):
+        path = home / name
+        args = (sys.executable, "tools/connect_codex.py", mode)
+        output = sandbox.command(*args)
+        original = path.read_bytes()
+        output += sandbox.command(*args)
+        check(sandbox.base.encode() not in output, "Адрес в открытом выводе")
+        check(path.read_bytes() == original and path.stat().st_mode & 0o077 == 0, "Повторная установка")
+        stored = tomllib.loads(original.decode())
+        check(stored["model"] == "giga4-708b" and stored["model_reasoning_effort"] == "none", "Модель")
+        table = stored["model_providers"][PROVIDER]
+        check(table["base_url"] == sandbox.base, "Адрес в профиле")
+        check(("experimental_bearer_token" in table) == (mode == "cli"), "Маркер CLI")
+    print("PASS: профили Desktop и CLI, повторное подключение")
 
-    def compose(*command, timeout=120):
-        result = subprocess.run([*base, *command], cwd=folder, env=env, capture_output=True,
-                                text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-        if result.returncode:
-            raise RuntimeError(f"docker compose {command[0]} failed. " +
-                               result.stderr.replace(key, "[redacted]")[-650:])
-        return result.stdout
 
-    def bridge(*command):
-        return compose("exec", "-T", "bridge", "gigabridge", *command)
+def check_smoke(sandbox):
+    for mode, calls in (([], 1), (["--tools"], 3), (["--search"], 3)):
+        before = sandbox.stats()["requests"]
+        message = sandbox.ami("smoke", *mode)
+        check(b"PASS" in message and sandbox.stats()["requests"] == before + calls, "Сбой smoke")
+    print("PASS: текст, вызов функции, поиск и возврат результата")
 
-    def configure(secret, compact_limit=None):
-        settings = f"CLOUD_RU_API_KEY={secret}\nGIGABRIDGE_PORT={port}\n"
-        if compact_limit is not None:
-            settings += f"GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT={compact_limit}\n"
-        (folder / ".env").write_text(settings)
 
-    configure(key)
+def verify_limit(sandbox, expected):
+    target = urlsplit(sandbox.base)
+    conn = http.client.HTTPConnection("127.0.0.1", target.port, timeout=8)
     try:
-        check(key not in compose("config"), "Compose printed the key")
-        compose("up", "-d", "--wait", "--wait-timeout", "100", timeout=600)
-        bridge("health")
-        profile = bridge("config", "--default")
-        provider = tomllib.loads(profile)["model_providers"][PROVIDER]
-        check(key not in profile and "experimental_bearer_token" not in provider, "Unsafe Desktop profile")
-        url = urlsplit(provider["base_url"])
-        check(url.hostname == "127.0.0.1" and url.port == port, "Incorrect published URL")
-        raw = subprocess.check_output(["docker", "inspect", compose("ps", "-q", "bridge").strip()],
-                                      env=env, text=True)
-        info, = json.loads(raw)
-        ports = {f"{port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]}
-        check(info["HostConfig"]["PortBindings"] == ports, "Unexpected published port")
-        check(key not in raw and info["Config"]["User"] == "65532:65532"
-              and all(m["Type"] == "volume" for m in info["Mounts"]), "Unexpected container privileges")
-        check_routes(url, 258_000)
-        print("PASS: fresh install, private routes, catalog, oversized tool guard", flush=True)
-        compose("down")
-
-        # Only the temporary copy gets a loopback Chat Completions endpoint.
-        config = folder / "litellm.yaml"
-        cloud = "https://foundation-models.api.cloud.ru/v1"
-        original = config.read_text()
-        check(original.count(cloud) == 1, "Expected one Cloud.ru endpoint")
-        config.write_text(original.replace(cloud, "http://127.0.0.1:19763/v1"))
-        configure(key + "-rotated", compact_limit=200_000)
-        compose("up", "-d", "--build", "--wait", "--wait-timeout", "100", timeout=600)
-        check(bridge("config", "--default") == profile, "Lost private route on recreate")
-        check_routes(url, 200_000)
-        cli = bridge("config", "--cli")
-        if os.name == "posix":
-            check_setup(folder, env, profile, cli)
-        source = (ROOT / "tests/fixture_cloud.py").read_text()
-        compose("exec", "-T", "-d", "bridge", "python3", "-c", source)
-        compose("exec", "-T", "bridge", "python3", "-c",
-                "import socket, time\nfor _ in range(50):\n"
-                " try: socket.create_connection(('127.0.0.1',19763),1).close(); break\n"
-                " except OSError: time.sleep(.1)\nelse: raise SystemExit(1)")
-        check("PASS:" in bridge("smoke"), "No valid streaming response")
-        if args.codex:
-            check_codex(args.codex, cli, desktop=False)
-        if args.desktop:
-            check_codex(args.desktop, profile, desktop=True)
-            check_second_provider(args.desktop, bridge("config"))
-        logs = compose("logs", "--no-color")
-        check(key not in logs and url.path not in logs, "Private data in logs")
-        print("PASS: restart, key rotation, compaction 258000 → 200000, LiteLLM → synthetic Chat Completions → SSE, logs")
+        conn.request("GET", target.path + "/models?client_version=test")
+        response = conn.getresponse()
+        check(response.status == 200, "Каталог недоступен")
+        models = json.loads(response.read())["models"]
+        check(all(row["auto_compact_token_limit"] == expected for row in models), "Порог сводки")
     finally:
-        compose("down", "--volumes", "--rmi", "local")
+        conn.close()
+
+
+def run(sandbox, codex, app_binary):
+    sandbox.start()
+    print("PASS: чистая установка с локальным TLS-имитатором")
+    check_client(sandbox)
+    check_smoke(sandbox)
+    check_history(sandbox.base)
+    scenarios = run_tests(sandbox.base, sandbox.stats)
+    regressions = run_cases(sandbox.base, lambda: sandbox.stats()["requests"])
+    print(f"PASS: Responses {len(scenarios)}, дополнительные сценарии {len(regressions)}")
+    check_sandbox(sandbox)
+    sandbox.new_key(limit=200000)
+    sandbox.recreate()
+    verify_limit(sandbox, 200000)
+    check_smoke(sandbox)
+    check_sandbox(sandbox, layers=True)
+    sandbox.new_key()
+    sandbox.add_routes()
+    verify_limit(sandbox, 258000)
+    check_queues(sandbox.base, sandbox.stats)
+    if codex:
+        from probe_codex import run_codex, run_subagents
+
+        result = run_codex(sandbox.base, sandbox.stats, codex, app_binary)
+        print("PASS: Codex", json.dumps(result, ensure_ascii=False))
+        print("PASS: субагенты", json.dumps(run_subagents(sandbox.base, sandbox.stats, app_binary or codex)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--codex")
+    parser.add_argument("--app-server")
+    args = parser.parse_args()
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="AMI checks ") as name:
+        sandbox = Sandbox(Path(name).resolve())
+        sandbox.prepare()
+        try:
+            run(sandbox, args.codex, args.app_server)
+        finally:
+            sandbox.cleanup()
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--codex", help="Also exercise a CLI executable with the generated CLI profile")
-    parser.add_argument("--desktop", help="Also exercise a Desktop binary with the default config")
-    with tempfile.TemporaryDirectory(prefix="GigaBridge test ") as tmp:
-        run(Path(tmp), parser.parse_args())
+    main()

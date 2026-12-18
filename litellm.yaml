@@ -1,6 +1,0 @@
-model_list:
-  - model_name: giga4-708b
-    litellm_params:
-      model: custom_openai/GigaChat/GigaChat-4-708B-A41
-      api_base: https://foundation-models.api.cloud.ru/v1
-      api_key: os.environ/CLOUD_RU_API_KEY

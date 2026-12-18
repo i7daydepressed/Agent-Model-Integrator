@@ -1,0 +1,358 @@
+"""Дополнительные проверки Responses на изолированной копии AMI и имитаторе."""
+
+import http.client
+import json
+from urllib.parse import urlsplit
+
+
+DIAGNOSTIC = "ami-fixture-diagnostic-006"
+HEADER_MARK = "ami-fixture-header-006"
+PRIVATE_ARGUMENT = "ami-fixture-argument-006"
+PARTIAL = "первый фрагмент"
+TERMINALS = {"response.completed", "response.incomplete", "response.failed", "error", "response.error"}
+
+
+def _wire(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _discovery_ok(data):
+    # два результата поиска возвращают одну и ту же схему
+    names = [entry["function"]["name"] for entry in data.get("tools", [])]
+    results = [row.get("tool_call_id") for row in data["messages"] if row.get("role") == "tool"]
+    return sorted(names) == ["mcp__reg__get_value", "tool_search"] and results == ["s0", "s1"]
+
+
+def handle_regression(handler, mode, data):
+    """Вызывать после проверки авторизации и разбора режима, до фильтра режимов."""
+    if mode not in {
+        "REG_LATE_ERROR",
+        "REG_CALL_ERROR",
+        "REG_AUTH",
+        "REG_DENIED",
+        "REG_DISCOVERED",
+        "REG_CHOICE_NONE",
+        "REG_EVENT_ERROR",
+        "REG_REUSED",
+        "REG_SURROGATE",
+        "REG_DUP_ARG",
+        "REG_BROKEN_USAGE",
+    }:
+        return False
+
+    status = {"REG_AUTH": 401, "REG_DENIED": 403}.get(mode, 200)
+    error = {"error": {"type": "invalid_request_error", "message": DIAGNOSTIC}}
+    stream = status == 200
+    handler.send_response(status)
+    handler.send_header("Content-Type", "text/event-stream" if stream else "application/json")
+    handler.send_header("X-Fixture-Diagnostic", HEADER_MARK)
+    handler.send_header("Connection", "close")
+    handler.close_connection = True
+    handler.end_headers()
+    if not stream:
+        handler.wfile.write(_wire(error))
+        return True
+
+    def send(frame):
+        handler.wfile.write(b"data: " + _wire(frame) + b"\n\n")
+
+    def chunk(delta, reason=None):
+        send(
+            {
+                "object": "chat.completion.chunk",
+                "model": data["model"],
+                "id": "chatcmpl-reg",
+                "created": 1797590000,
+                "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
+            }
+        )
+
+    send_call = mode in {"REG_CALL_ERROR", "REG_CHOICE_NONE", "REG_REUSED", "REG_SURROGATE", "REG_DUP_ARG"}
+    if send_call:
+        command = {
+            "index": 0,
+            "id": "reg_call",
+            "type": "function",
+            "function": {"name": "get_value", "arguments": _wire({"key": PRIVATE_ARGUMENT}).decode()},
+        }
+        if mode == "REG_SURROGATE":
+            command["function"]["arguments"] = r'{"key":"\ud800"}'
+        if mode == "REG_DUP_ARG":
+            command["function"]["arguments"] = '{"key":1,"key":2}'
+        chunk({"role": "assistant", "tool_calls": [command]})
+    elif mode == "REG_EVENT_ERROR":
+        handler.wfile.write(b"event: error\n")
+        chunk({"role": "assistant", "content": DIAGNOSTIC})
+    elif mode == "REG_DISCOVERED":
+        chunk({"role": "assistant", "content": "MATCH" if _discovery_ok(data) else "CHANGED"})
+    else:
+        chunk({"role": "assistant", "content": PARTIAL})
+
+    if mode in {"REG_LATE_ERROR", "REG_CALL_ERROR"}:
+        # модель завершает поток после своей ошибки, отправить успех уже нельзя
+        send(error)
+    else:
+        chunk({}, "tool_calls" if send_call else "stop")
+        total = 25 if mode == "REG_BROKEN_USAGE" else 23
+        send({"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 3, "total_tokens": total}})
+    handler.wfile.write(b"data: [DONE]\n\n")
+    return True
+
+
+def _function(name="get_value"):
+    return {
+        "type": "function",
+        "name": name,
+        "description": "Test.",
+        "parameters": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]},
+    }
+
+
+def _group(name="mcp__reg", members=1, symbols=0):
+    tools = [_function()] if members == 1 else [_function("value_" + str(i)) for i in range(members)]
+    return {"type": "namespace", "name": name, "description": "я" * symbols, "tools": tools}
+
+
+def _request(mode="TEXT", **options):
+    message = {"role": "user", "content": "AMI_CASE_" + mode + " local."}
+    return {"model": "giga4-708b", "input": [message], "stream": True, **options}
+
+
+def _history(*groups, mode="TEXT"):
+    search = {
+        "type": "tool_search",
+        "execution": "client",
+        "description": "Test.",
+        "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
+    }
+    request = _request(mode, tools=[search])
+    for index, group in enumerate(groups):
+        call_id = "s" + str(index)
+        request["input"].extend(
+            [
+                {
+                    "type": "tool_search_call",
+                    "call_id": call_id,
+                    "status": "completed",
+                    "execution": "client",
+                    "arguments": {"query": "value"},
+                },
+                {
+                    "type": "tool_search_output",
+                    "call_id": call_id,
+                    "status": "completed",
+                    "execution": "client",
+                    "tools": [group],
+                },
+            ]
+        )
+    return request
+
+
+def _cases():
+    for mode in ("BADCALL", "UNKNOWN", "DUPLICATE", "REG_CALL_ERROR", "REG_CHOICE_NONE"):
+        options = {"tools": [_function()]}
+        if mode == "REG_CHOICE_NONE":
+            options["tool_choice"] = "none"
+        yield "atomic_" + mode.lower(), _request(mode, **options), "failed"
+    yield "client_metadata", _request(client_metadata={"id": "user-side"}), "text"
+    yield "no_parallel", _request("PAIR", tools=[_function()], parallel_tool_calls=False), "failed"
+    yield "event_error", _request("REG_EVENT_ERROR"), "failed"
+    yield "usage_late", _request("REG_BROKEN_USAGE"), "late"
+    yield "usage_json", _request("REG_BROKEN_USAGE", stream=False), "failed_json"
+    for mode in ("REG_SURROGATE", "REG_DUP_ARG"):
+        yield mode, _request(mode, tools=[_function()]), "failed"
+    for name, arguments in (
+        ("id_reuse", "{}"),
+        ("lone_surrogate", r'{"key":"\ud800"}'),
+        ("duplicate_key", '{"key":1,"key":2}'),
+    ):
+        with_call = _request("REG_REUSED", tools=[_function()])
+        with_call["input"].extend(
+            [
+                dict(type="function_call", name="get_value", arguments=arguments, call_id="reg_call"),
+                dict(type="function_call_output", call_id="reg_call", output="ok"),
+            ]
+        )
+        yield name, with_call, "failed" if name == "id_reuse" else "invalid"
+    yield "atomic_badcall_json", _request("BADCALL", stream=False, tools=[_function()]), "failed_json"
+    yield "late_error", _request("REG_LATE_ERROR"), "late"
+    yield "late_error_json", _request("REG_LATE_ERROR", stream=False), "failed_json"
+    yield "sanitize_401", _request("REG_AUTH"), "401"
+    yield "sanitize_403", _request("REG_DENIED", stream=False), "403"
+    yield "length_sse", _request("CUT"), "incomplete"
+    yield "length_json", _request("CUT", stream=False), "incomplete"
+    yield "invalid_stream_text", _request(stream="false"), "invalid"
+    yield "invalid_stream_number", _request(stream=1), "invalid"
+    yield "invalid_tools_shape", _request(tools={"type": "function"}), "invalid"
+    yield "invalid_schema", _request(tools=[dict(_function(), parameters="wrong")]), "invalid"
+    malformed = dict(_group(), tools=[dict(_function(), parameters=[])])
+    yield "invalid_discovered_schema", _history(malformed), "invalid"
+    collision = _history(_group())
+    collision["tools"].append(_function("mcp__reg__get_value"))
+    yield "discovered_name_collision", collision, "invalid"
+    conflict = _group()
+    conflict["tools"][0]["parameters"]["properties"]["key"]["type"] = "integer"
+    yield "conflicting_search_results", _history(_group(), conflict), "invalid"
+    yield "same_search_results", _history(_group(), _group(), mode="REG_DISCOVERED"), "dedup"
+    # 65 × 4096 байт описаний после разворачивания группы, исходное тело меньше 32 КиБ
+    large = _group(members=65, symbols=2048)
+    yield "inline_multiplier", _request(tools=[large]), "limit"
+    yield "discovered_multiplier", _history(large), "limit"
+    # по отдельности группы укладываются в лимит, вместе дают 294912 байт описаний
+    first = _group("one", 18, 4096)
+    second = _group("two", 18, 4096)
+    yield "combined_search_results", _history(first, second), "limit"
+    combined = _history(first)
+    combined["tools"].append(second)
+    yield "inline_plus_search_result", combined, "limit"
+    yield "recovery_after_rejections", _request(), "text"
+
+
+class _Violation(Exception):
+    pass
+
+
+def _check(condition, code):
+    if not condition:
+        raise _Violation(code)
+
+
+def _target(base_url):
+    try:
+        url = urlsplit(base_url)
+        if (
+            url.scheme == "http"
+            and url.hostname == "127.0.0.1"
+            and url.port
+            and url.username is None
+            and url.password is None
+            and not url.query
+            and not url.fragment
+            and url.path.rstrip("/").endswith("/v1")
+        ):
+            return url.port, url.path.rstrip("/") + "/responses"
+    except (TypeError, ValueError):
+        pass
+    raise ValueError("expected isolated local test URL")
+
+
+def _post(target, request):
+    port, path = target
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=12)
+    try:
+        conn.request("POST", path, body=_wire(request), headers={"Content-Type": "application/json"})
+        with conn.getresponse() as response:
+            body = response.read(1024 * 1024 + 1)
+            _check(len(body) <= 1024 * 1024, "oversized_test_reply")
+            return response.status, response.headers, body.decode("utf-8")
+    finally:
+        conn.close()
+
+
+def _events(text):
+    events = []
+    fields = []
+    for line in text.splitlines():
+        if line.startswith("data:"):
+            fields.append(line[5:].lstrip(" "))
+        elif not line and fields:
+            data = "\n".join(fields)
+            fields.clear()
+            if data != "[DONE]":
+                events.append(json.loads(data))
+    _check(events and not fields, "unfinished_sse")
+    numbers = [event.get("sequence_number") for event in events]
+    _check(all(type(item) is int for item in numbers) and numbers == sorted(set(numbers)), "sequence")
+    _check(events[0]["type"] == "response.created", "missing_start")
+    terminals = [i for i, event in enumerate(events) if event["type"] in TERMINALS]
+    _check(terminals == [len(events) - 1], "terminal_count_or_position")
+    return events
+
+
+def _no_call(value):
+    # проверяем также команды внутри response.failed.response.output
+    if isinstance(value, str):
+        for marker in (DIAGNOSTIC, HEADER_MARK, PRIVATE_ARGUMENT, "ami-internal-synthetic-diagnostic"):
+            _check(marker not in value, "decoded_marker")
+    elif isinstance(value, list):
+        for item in value:
+            _no_call(item)
+    elif isinstance(value, dict):
+        tag = value.get("type", "")
+        _check("function_call" not in tag and "tool_search_call" not in tag, "partial_command")
+        _check(not {"arguments", "call_id", "tool_calls"}.intersection(value), "partial_arguments")
+        for item in value.values():
+            _no_call(item)
+
+
+def _verify(status, headers, text, expectation, streaming):
+    for marker in (DIAGNOSTIC, HEADER_MARK, PRIVATE_ARGUMENT, "ami-internal-synthetic-diagnostic"):
+        _check(marker not in text and marker not in str(headers), "fixture_marker")
+    kind = headers.get_content_type()
+    if expectation in {"invalid", "limit", "401", "403", "failed_json"}:
+        accepted = {"invalid": {400, 422}, "limit": {400}, "401": {401}, "403": {403}, "failed_json": {502}}
+        _check(status in accepted[expectation], "error_status")
+        _check(kind == "application/json", "error_content_type")
+        doc = json.loads(text)
+        _no_call(doc)
+        _check(bool(doc["error"]["message"]), "empty_error")
+        if expectation == "limit":
+            _check(doc["error"]["code"] == "inline_tools_limit", "limit_code")
+        return
+
+    _check(status == 200, "response_status")
+    final = {"failed": "failed", "late": "failed", "incomplete": "incomplete"}.get(expectation, "completed")
+    if streaming:
+        _check(kind == "text/event-stream", "expected_sse")
+        events = _events(text)
+        _no_call(events)
+        _check(events[-1]["type"] == "response." + final, "terminal_type")
+        reply = events[-1]["response"]
+        _check(events[0]["response"]["id"] == reply["id"], "response_identity")
+        deltas = "".join(event["delta"] for event in events if event["type"] == "response.output_text.delta")
+        expected = {"late": PARTIAL, "incomplete": "4", "dedup": "MATCH", "text": "43"}.get(expectation, "")
+        _check(deltas == expected, "delta_text")
+    else:
+        _check(kind == "application/json", "expected_json")
+        reply = json.loads(text)
+        _no_call(reply)
+
+    _check(reply["status"] == final, "snapshot_status")
+    if final == "failed":
+        _check(bool(reply["error"]["message"]), "empty_failure")
+        return
+    if final == "incomplete":
+        _check(reply["incomplete_details"]["reason"] == "max_output_tokens", "length_reason")
+    content = "".join(part["text"] for item in reply["output"] for part in item.get("content", []))
+    expected = {"incomplete": "4", "dedup": "MATCH", "text": "43"}[expectation]
+    _check(content == expected, "snapshot_text")
+
+
+def run_cases(base_url, count_requests):
+    """Только для изолированной тестовой службы без других одновременных запросов."""
+    target = _target(base_url)
+    results = {}
+    failures = []
+    for name, request, expectation in _cases():
+        row = {"passed": False}
+        results[name] = row
+        try:
+            before = count_requests()
+            status, headers, text = _post(target, request)
+            row["status"] = status
+            row["requests"] = count_requests() - before
+            expected_count = 0 if expectation in {"invalid", "limit"} else 1
+            _check(row["requests"] == expected_count, "provider_count")
+            _verify(status, headers, text, expectation, request["stream"])
+            row["passed"] = True
+        except Exception as error:
+            # исключения транспорта могут содержать адрес или тело ответа
+            code = error.args[0] if type(error) is _Violation else "transport_or_shape"
+            row["reason"] = code
+            failures.append(name + "=" + str(code))
+    if failures:
+        raise AssertionError(
+            "AMI " + str(len(failures)) + "/" + str(len(results)) + " failed: " + ", ".join(failures)
+        )
+    return results

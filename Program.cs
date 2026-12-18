@@ -12,8 +12,22 @@ internal static class Program
     {
         try
         {
+            if (OperatingSystem.IsLinux() && Environment.IsPrivilegedProcess)
+            {
+                Console.Error.WriteLine("AMI: запустите службу от непривилегированного пользователя.");
+                return 1;
+            }
+
             bool serve = args is [] or ["serve"];
             int port = GatewaySettings.Port;
+            if (args is ["import-route"])
+            {
+                // при разных владельцах файлов переносим только значение старого адреса из закрытого канала
+                char[] buffer = new char[49];
+                int count = Console.In.ReadBlock(buffer, 0, buffer.Length);
+                LocalAddress.ImportLegacy(port, new string(buffer, 0, count));
+                return 0;
+            }
             if (!serve)
             {
                 LocalAddress existing = LocalAddress.Load(port, allowCreation: false);

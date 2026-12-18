@@ -1,14 +1,29 @@
-FROM ghcr.io/berriai/litellm:v1.111.0@sha256:ce00096d012719d58c52cecfa373f7c6256dd1b0ff08f6fa607e10e9628f1f46
-USER root
-WORKDIR /opt/gigabridge
-COPY gigabridge.py response_usage.py smoke.py litellm.yaml ./
-COPY upstream_audit/sitecustomize.py upstream_audit/stream_shape.py ./upstream_audit/
-COPY container_runtime.py ./gigabridge
-# A ZIP extracted with umask 077 produces owner-only source files on the host.
-RUN chmod 0555 gigabridge upstream_audit \
-    && chmod 0444 ./*.py litellm.yaml upstream_audit/*.py \
-    && install -d -m 0700 -o 65532 -g 65532 /var/lib/gigabridge
-ENV PATH="/opt/gigabridge:${PATH}" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:75e4e163eab3277548a21815b44d3ac4aef3ecfd86150ab7543ba9074555dc2e AS build
+WORKDIR /source
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
+COPY AgentModelIntegrator.csproj ./
+RUN --network=none dotnet restore --source /source
+COPY Program.cs appsettings.json ./
+COPY Api/*.cs Api/
+COPY Configuration/*.cs Configuration/
+COPY Codex/*.cs Codex/
+COPY Protocol/*.cs Protocol/
+COPY Services/*.cs Services/
+RUN --network=none dotnet publish -c Release --no-restore -o /publish \
+    && install -d -m 0770 -o 65532 -g 65532 /state
+
+FROM build AS checks
+COPY tests/Ami.Tests.csproj tests/UnitTests.cs tests/
+RUN --network=none dotnet restore tests/Ami.Tests.csproj --source /source \
+    && dotnet run --project tests/Ami.Tests.csproj -c Release --no-restore
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled-extra@sha256:d423e62cc92855b5bfcd0ddde7d03d11731d5e689ec82f7e93a1756302a400a8
+LABEL org.opencontainers.image.title="Agent Model Integrator" org.opencontainers.image.version="0.1.0"
+WORKDIR /app
+COPY --from=build --chmod=0444 /publish/ami.dll /publish/ami.deps.json /publish/ami.runtimeconfig.json /publish/appsettings.json ./
+COPY --from=build --chmod=0555 /publish/ami /app/ami
+COPY --from=build --chown=65532:65532 --chmod=0770 /state/ /var/lib/ami/
+ENV PATH="/app:${PATH}" DOTNET_EnableDiagnostics=0 ASPNETCORE_HTTP_PORTS=""
 USER 65532:65532
-ENTRYPOINT ["/opt/gigabridge/gigabridge"]
+ENTRYPOINT ["ami"]
 CMD ["serve"]

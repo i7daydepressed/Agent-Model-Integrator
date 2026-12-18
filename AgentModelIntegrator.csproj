@@ -9,7 +9,6 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <EnableDefaultItems>false</EnableDefaultItems>
     <EnableDefaultContentItems>false</EnableDefaultContentItems>
-    <UseAppHost>false</UseAppHost>
     <PublishRepositoryUrl>false</PublishRepositoryUrl>
   </PropertyGroup>
   <ItemGroup>

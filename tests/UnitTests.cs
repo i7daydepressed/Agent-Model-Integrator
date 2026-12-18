@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using Ami.Api;
+using Microsoft.AspNetCore.Http;
 using Ami.Codex;
 using Ami.Configuration;
 using Ami.Protocol;
@@ -11,13 +12,14 @@ internal static class UnitTests
 {
     private static int passed;
 
-    public static int Main()
+    public static async Task<int> Main()
     {
         CheckCatalog();
         CheckAddresses();
         CheckCredentials();
         CheckUsage();
         CheckProtocol();
+        await CheckRepliesAsync();
         Console.WriteLine($"PASS: {passed} проверок .NET");
         return 0;
     }
@@ -93,6 +95,13 @@ internal static class UnitTests
         try
         {
             Reject<InvalidDataException>(() => LocalAddress.Load(4080, false, file), "read does not initialize");
+            Reject<InvalidDataException>(() => LocalAddress.ImportLegacy(4080, "invalid", file), "invalid import");
+            string legacy = new string('a', 32);
+            LocalAddress.ImportLegacy(4080, legacy, file);
+            LocalAddress.ImportLegacy(4080, legacy, file);
+            Reject<InvalidDataException>(() => LocalAddress.ImportLegacy(4080, new string('b', 48), file), "different import");
+            Require(File.ReadAllText(file) == legacy, "import preserves existing route");
+            File.Delete(file);
             LocalAddress first = LocalAddress.Load(4080, true, file);
             Require(first.Prefix.StartsWith("/ami-") && first.Prefix.Length == 56, "new address");
             Require(first.BaseUrl == LocalAddress.Load(4080, true, file).BaseUrl, "restart");
@@ -135,7 +144,7 @@ internal static class UnitTests
         Require(below.Total == 257999, "below threshold");
         ClientUsage boundary = TokenAccounting.Normalize(new(257990, 7, 3, 257993), CacheConvention.SeparateFromInputAndTotal);
         Require(boundary.Total == 258000, "at threshold");
-        foreach (ProviderUsage raw in new ProviderUsage[] { new(-1, 0, 1, 0), new(2, 7, 3, 5), new(1, 1, 1, 3) })
+        foreach (ProviderUsage raw in new ProviderUsage[] { new(-1, 0, 1, 0), new(2, 7, 3, 5), new(1, 1, 1, 3), new(1, 0, 1, 2, 2) })
         {
             Reject<InvalidDataException>(() => TokenAccounting.Normalize(raw, CacheConvention.IncludedInInputAndTotal), "usage");
         }
@@ -149,6 +158,8 @@ internal static class UnitTests
         {
             Reject<RequestValidationException>(() => RequestBody.Parse(Encoding.UTF8.GetBytes(bad), default), "ambiguous data");
         }
+        Reject<RequestValidationException>(() => RequestBody.Parse("""{"model":"\ud800"}"""u8, default), "invalid escape");
+        Reject<RequestValidationException>(() => RequestBody.Parse([123, 34, 255, 34, 58, 49, 125], default), "invalid UTF-8");
         var route = new ChatAdapterOptions("test", "provider", CacheConvention.SeparateFromInputAndTotal);
         JsonObject request = RequestBody.Parse("""{"model":"test","input":"привет","stream":true}"""u8, default);
         PreparedChatRequest payload = ChatAdapter.Prepare(request, route, default);
@@ -156,7 +167,75 @@ internal static class UnitTests
         Require((string?)outgoing["model"] == "provider" && (bool)outgoing["stream"]!, "mapped model");
         Require((string?)outgoing["messages"]![0]!["content"] == "привет", "input");
         Require((bool)outgoing["stream_options"]!["include_usage"]!, "ask for usage");
+        request["client_metadata"] = new JsonObject { ["origin"] = "local-marker" };
+        payload = ChatAdapter.Prepare(request, route, default);
+        Require(!Encoding.UTF8.GetString(payload.Payload).Contains("local-marker"), "local metadata stays local");
+        request["client_metadata"] = true;
+        Reject<RequestValidationException>(() => ChatAdapter.Prepare(request, route, default), "wrong metadata shape");
+        request.Remove("client_metadata");
         request["api_key"] = "fixture";
         Reject<RequestValidationException>(() => ChatAdapter.Prepare(request, route, default), "provider override");
+    }
+
+    private static async Task CheckRepliesAsync()
+    {
+        // первый байт каждой границы приходит отдельно, включая BOM, русские буквы и CRLF
+        string delta = """{"choices":[{"index":0,"delta":{"content":"ответ"}}]}""";
+        string finish = """{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""";
+        foreach (CacheConvention convention in Enum.GetValues<CacheConvention>())
+        {
+            int input = convention == CacheConvention.IncludedInInputAndTotal ? 27 : 20;
+            int total = convention == CacheConvention.SeparateFromInputAndTotal ? 23 : 30;
+            var usage = new JsonObject
+            {
+                ["prompt_tokens"] = input,
+                ["prompt_tokens_details"] = new JsonObject { ["cached_tokens"] = 7 },
+                ["completion_tokens"] = 3,
+                ["completion_tokens_details"] = new JsonObject { ["reasoning_tokens"] = 2 },
+                ["total_tokens"] = total
+            };
+            string counters = "{\"choices\":[],\r\ndata: \"usage\":" + usage.ToJsonString() + "}";
+            string events = "\uFEFFdata: " + delta + "\r\rdata: " + finish + "\r\n\r\n" +
+                "data: " + counters + "\r\n\r\ndata: [DONE]\n\n";
+            var route = new ChatAdapterOptions("test", "provider", convention);
+            foreach (bool stream in new[] { false, true })
+            {
+                var request = new JsonObject { ["model"] = "test", ["input"] = "text", ["stream"] = stream };
+                PreparedChatRequest prepared = ChatAdapter.Prepare(request, route, default);
+                using var upstream = new SingleByteStream(Encoding.UTF8.GetBytes(events));
+                using var result = new MemoryStream();
+                var context = new DefaultHttpContext();
+                context.Response.Body = result;
+                await ChatAdapter.WriteResponseAsync(upstream, context.Response, prepared, default, default);
+
+                string wire = Encoding.UTF8.GetString(result.ToArray());
+                JsonNode snapshot;
+                if (stream)
+                {
+                    string last = wire.Split("\n\n", StringSplitOptions.RemoveEmptyEntries).Last();
+                    JsonNode terminal = JsonNode.Parse(last["data: ".Length..])!;
+                    Require((string?)terminal["type"] == "response.completed", "SSE terminal");
+                    snapshot = terminal["response"]!;
+                }
+                else
+                {
+                    snapshot = JsonNode.Parse(wire)!;
+                }
+                Require((string?)snapshot["output"]![0]!["content"]![0]!["text"] == "ответ", "full text");
+                JsonNode stats = snapshot["usage"]!;
+                Require((int)stats["output_tokens_details"]!["reasoning_tokens"]! == 2, "already counted");
+                Require((int)stats["input_tokens"]! == 27 && (int)stats["output_tokens"]! == 3 &&
+                        (int)stats["total_tokens"]! == 30 && (int)stats["input_tokens_details"]!["cached_tokens"]! == 7,
+                        "client usage " + convention);
+            }
+        }
+    }
+
+    private sealed class SingleByteStream(byte[] bytes) : MemoryStream(bytes)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellation = default)
+        {
+            return base.ReadAsync(destination[..1], cancellation);
+        }
     }
 }
