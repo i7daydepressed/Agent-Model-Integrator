@@ -35,6 +35,7 @@ MAX_REPLY = 8 * 1024 * 1024
 TARGET_PATH = re.compile(r"/(?:ami-[a-f0-9]{48}|giga-(?:[a-f0-9]{32}|[a-f0-9]{48}))/v1")
 SAFE_ERRORS = {
     "invalid_request",
+    "web_search_unavailable",
     "inline_tools_limit",
     "unsupported_model",
     "request_too_large",
@@ -148,6 +149,7 @@ class RequestObservation:
     request_bytes: int
     direct_mcp: int
     search: bool
+    web_search: bool
     found: bool
     local_result: bool
     second: bool
@@ -194,6 +196,7 @@ def observe_request(request, request_bytes):
         request_bytes=request_bytes,
         direct_mcp=sum(len(row["tools"]) for row in mock_groups),
         search=any(row.get("type") == "tool_search" and row.get("execution") == "client" for row in tools),
+        web_search=any(row.get("type") == "web_search" for row in tools),
         found=any(
             tool.get("name") == TARGET_TOOL for group in discovered_mock for tool in group.get("tools", [])
         ),
@@ -442,7 +445,7 @@ class Sandbox:
     env: dict
 
 
-def config(home, server, alias, *, local_mcp, cli_only=False):
+def config(home, server, alias, *, local_mcp, cli_only=False, default_web_search=False):
     base, proxy = server.urls
     cwd = home / "empty"
     cwd.mkdir()
@@ -460,8 +463,10 @@ wire_api = "responses"
 request_max_retries = 0
 stream_max_retries = 0
 """
-    preferences = """
-web_search = "disabled"
+    # для сравнения размера каталогов оставляем прежний набор, для первого хода берем настройки Codex
+    search_config = "" if default_web_search else 'web_search = "disabled"'
+    preferences = f"""
+{search_config}
 approval_policy = "never"
 sandbox_mode = "read-only"
 cli_auth_credentials_store = "file"
@@ -867,14 +872,26 @@ def app_cases(binary, target, stats):
         tempfile.TemporaryDirectory(prefix="ami-codex-app-") as tmp,
         relay(target, cli_token=False) as server,
     ):
-        env = config(Path(tmp), server, ALIAS, local_mcp=True)
+        env = config(Path(tmp), server, ALIAS, local_mcp=True, default_web_search=True)
         with app_server(binary, env) as app:
             toggled = app_catalog(app)
+            before = request_count(stats)
+            fresh = start_thread(app, env)
+            _, greeting, _ = app.turn(fresh, "AMI_CASE_TEXT first message.")
+            first = server.snapshot()
+            require(
+                len(first) == 1
+                and first[0].completed
+                and greeting == ["43"]
+                and request_count(stats) == before + 1,
+                "app_default_first_turn",
+            )
+            start = len(first)
             before = request_count(stats)
             thread = start_thread(app, env)
             usage, texts, _ = app.turn(thread, "AMI_CASE_SEARCH synthetic discovery test.")
             count = request_count(stats) - before
-            rows = server.snapshot()
+            rows = server.snapshot(start)
             verify_search(rows, count, "app")
             require(
                 any(window == WINDOW for window, _ in usage) and texts == ["LOCAL_OK"], "app_search_result"
@@ -910,7 +927,12 @@ def app_cases(binary, target, stats):
                     )
                 thresholds.append({"tokens": total, "provider_requests": count})
         require(server.catalog_reads > 0, "app_server_catalog_not_read")
-        return {"search": search, "thresholds": thresholds, "runtime_catalog_toggle": toggled}
+        return {
+            "default_first_turn": {"web_search": first[0].web_search, "answered": True},
+            "search": search,
+            "thresholds": thresholds,
+            "runtime_catalog_toggle": toggled,
+        }
 
 
 def saved_thread(binary, target, stats):

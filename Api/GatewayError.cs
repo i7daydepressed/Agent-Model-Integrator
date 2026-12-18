@@ -9,6 +9,8 @@ internal sealed record GatewayError(int Status, string Code, string Message)
         return code switch
         {
             "unsupported_model" => new(400, code, "Выберите модель из каталога AMI."),
+            "web_search_unavailable" => new(400, code,
+                "Встроенный веб-поиск для этой модели недоступен. Запрос не отправлен."),
             "inline_tools_limit" => new(400, code,
                 "Описания инструментов превышают 262 144 байта. Проверьте каталог и поиск инструментов в новом чате. Запрос не отправлен."),
             "request_too_large" => new(413, code, "Превышен предел размера или сложности запроса."),

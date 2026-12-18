@@ -19,6 +19,7 @@ internal static class UnitTests
         CheckCredentials();
         CheckUsage();
         CheckProtocol();
+        CheckDesktopSearch();
         await CheckRepliesAsync();
         Console.WriteLine($"PASS: {passed} проверок .NET");
         return 0;
@@ -175,6 +176,35 @@ internal static class UnitTests
         request.Remove("client_metadata");
         request["api_key"] = "fixture";
         Reject<RequestValidationException>(() => ChatAdapter.Prepare(request, route, default), "provider override");
+    }
+
+    private static void CheckDesktopSearch()
+    {
+        var route = new ChatAdapterOptions("test", "provider", CacheConvention.SeparateFromInputAndTotal);
+        JsonObject request = RequestBody.Parse("""
+            {"model":"test","input":"привет","tool_choice":"auto",
+             "tools":[{"type":"web_search","external_web_access":true}]}
+            """u8, default);
+        foreach (string summary in new[] { "none", "auto", "concise", "detailed" })
+        {
+            request["reasoning"] = new JsonObject { ["effort"] = "none", ["summary"] = summary };
+            PreparedChatRequest prepared = ChatAdapter.Prepare(request, route, default);
+            var chat = JsonNode.Parse(prepared.Payload)!.AsObject();
+            Require(prepared.WebSearchUnavailable && !chat.ContainsKey("tools") && !chat.ContainsKey("tool_choice")
+                && !chat.ContainsKey("reasoning") && (string?)chat["messages"]![0]!["content"] == "привет", summary);
+        }
+
+        request["reasoning"]!["summary"] = "unknown";
+        Reject<RequestValidationException>(() => ChatAdapter.Prepare(request, route, default), "unsupported summary");
+        request.Remove("reasoning");
+        JsonArray tools = request["tools"]!.AsArray();
+        tools.Add(tools[0]!.DeepClone());
+        Reject<RequestValidationException>(() => ChatAdapter.Prepare(request, route, default), "duplicate hosted tool");
+        tools.RemoveAt(1);
+        tools[0]!.AsObject().Remove("external_web_access");
+        Reject<RequestValidationException>(() => ChatAdapter.Prepare(request, route, default), "missing access mode");
+        tools[0]!["type"] = "unknown";
+        Reject<RequestValidationException>(() => ChatAdapter.Prepare(request, route, default), "unknown tool");
     }
 
     private static async Task CheckRepliesAsync()

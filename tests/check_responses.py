@@ -108,6 +108,7 @@ def exchange(base_url, data=None, *, endpoint="/responses", headers=None, cancel
         conn.request("POST" if data else "GET", target.path + endpoint, data, sent)
         res = conn.getresponse()
         result["status"] = res.status
+        result["web_unavailable"] = res.getheader("X-AMI-Unavailable-Tools") == "web_search"
         result["headers_ms"] = elapsed()
         if res.status != 200 or "text/event-stream" not in res.getheader("Content-Type", ""):
             raw = res.read()
@@ -229,6 +230,10 @@ def run_tests(base_url, fixture_stats):
             "unknown_input",
         ):
             mini["passed"] &= delta == 0
+        if name in ("desktop_default", "desktop_detailed"):
+            mini["passed"] &= delta == 1 and after["last"]["tools"] == 2
+        if name in ("forced_web", "required_web", "invalid_web"):
+            mini["passed"] &= delta == 0 and r["status"] == 400
         if name == "rate":
             mini["passed"] &= delta == 1 and r["status"] == 429
         if name == "tail":
@@ -291,7 +296,18 @@ def run_tests(base_url, fixture_stats):
     do("wrong_model", request(model="other"), reject)
     do("override", request(api_base="http://upstream:19090/unused"), reject)
     do("over", request("OVER"), reject)
-    do("text", request(), ok)
+    do("text", request(), lambda r: ok(r) and not r["web_unavailable"])
+    web = dict(type="web_search", external_web_access=False)
+    for name, live, summary in (("desktop_default", False, "auto"), ("desktop_detailed", True, "detailed")):
+        desktop = request(
+            tools=[tool(), search(), dict(web, external_web_access=live)],
+            tool_choice="auto",
+            reasoning={"effort": "none", "summary": summary},
+        )
+        do(name, desktop, lambda r: ok(r) and r["web_unavailable"])
+    do("forced_web", request(tools=[web], tool_choice={"type": "web_search"}), reject)
+    do("required_web", request(tools=[tool(), web], tool_choice="required"), reject)
+    do("invalid_web", request(tools=[dict(web, external_web_access="false")]), reject)
     do("unicode", request("UNICODE"), lambda r: correct_text(r, "ёж и снег ❄"))
     do("json", request(stream=False), ok)
     do("long", request("LONG"), ok)

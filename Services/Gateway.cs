@@ -84,6 +84,10 @@ internal sealed class Gateway : IDisposable
         }
 
         PreparedChatRequest prepared = ChatAdapter.Prepare(request, provider.Options, cancellation);
+        if (prepared.WebSearchUnavailable)
+        {
+            context.Response.Headers["X-AMI-Unavailable-Tools"] = "web_search";
+        }
         using HttpResponseMessage upstream = await provider.SendAsync(prepared.Payload, cancellation);
         if (upstream.StatusCode != HttpStatusCode.OK)
         {

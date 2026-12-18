@@ -35,6 +35,7 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
     private int toolsBytes = 2;
     private JsonArray? activeCalls;
     private bool receivingResults;
+    private bool webSearchUnavailable;
 
     public PreparedChatRequest Translate(JsonObject input)
     {
@@ -60,7 +61,7 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
         ValidateClientOptions(input);
         if (input["tools"] is JsonNode tools)
         {
-            AddTools(tools.AsArray());
+            AddTools(tools.AsArray(), offeredByClient: true);
         }
         if (input["instructions"] is JsonNode instructions)
         {
@@ -121,7 +122,7 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
 
         cancellation.ThrowIfCancellationRequested();
         return new PreparedChatRequest(payload, streaming, options.Alias, names, callIds, choice, selectedTool,
-            allowParallelCalls, options.CacheConvention);
+            allowParallelCalls, options.CacheConvention, webSearchUnavailable);
     }
 
     private static void ValidateClientOptions(JsonObject input)
@@ -163,7 +164,8 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
             foreach ((string key, JsonNode? value) in reasoning.AsObject())
             {
                 string? setting = value?.GetValue<string>();
-                if (key is not ("effort" or "summary") || (key == "summary" && setting is not (null or "auto" or "none")))
+                if (key is not ("effort" or "summary") ||
+                    (key == "summary" && setting is not (null or "auto" or "none" or "detailed" or "concise")))
                 {
                     throw InvalidRequest();
                 }
@@ -198,7 +200,12 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
     {
         if (value is JsonObject selected)
         {
-            if (ReadString(selected, "type") != "function")
+            string kind = ReadString(selected, "type");
+            if (kind == "web_search")
+            {
+                throw new RequestValidationException("web_search_unavailable");
+            }
+            if (kind != "function")
             {
                 throw InvalidRequest();
             }
@@ -213,6 +220,10 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
         }
 
         string choice = value?.GetValue<string>() ?? "auto";
+        if (webSearchUnavailable && choice == "required")
+        {
+            throw new RequestValidationException("web_search_unavailable");
+        }
         if (choice is not ("auto" or "none" or "required") || (choice == "required" && definitions.Count == 0))
         {
             throw InvalidRequest();
@@ -336,7 +347,7 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
         if (kind == "tool_search_output")
         {
             ValidateClientExecution(item);
-            List<string> found = AddTools(ReadArray(item, "tools"));
+            List<string> found = AddTools(ReadArray(item, "tools"), offeredByClient: false);
             content = JsonSerializer.Serialize(found, ChatAdapter.Json);
         }
         else
@@ -346,7 +357,7 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
         messages.Add(new JsonObject { ["role"] = "tool", ["tool_call_id"] = id, ["content"] = content });
     }
 
-    private List<string> AddTools(JsonArray groups)
+    private List<string> AddTools(JsonArray groups, bool offeredByClient)
     {
         var selected = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -357,7 +368,18 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
             {
                 throw InvalidRequest();
             }
-            if (ReadString(group, "type") != "namespace")
+            string kind = ReadString(group, "type");
+            if (offeredByClient && kind == "web_search")
+            {
+                // Codex добавляет серверный поиск даже к приветствию, клиент не может исполнить его как функцию
+                if (webSearchUnavailable || !IsWebSearchDeclaration(group.AsObject()))
+                {
+                    throw new RequestValidationException("web_search_unavailable");
+                }
+                webSearchUnavailable = true;
+                continue;
+            }
+            if (kind != "namespace")
             {
                 string? wireName = AddFunction(group, null, null, null);
                 AppendSelected(wireName, seen, selected);
@@ -375,6 +397,13 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
             }
         }
         return selected;
+    }
+
+    private static bool IsWebSearchDeclaration(JsonObject tool)
+    {
+        return tool.Count == 2 &&
+               tool["external_web_access"] is JsonValue access &&
+               access.TryGetValue<bool>(out _);
     }
 
     private static void AppendSelected(string? wireName, HashSet<string> seen, List<string> selected)

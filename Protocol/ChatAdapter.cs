@@ -20,7 +20,8 @@ internal sealed record PreparedChatRequest(
     string ToolChoice,
     string? SelectedTool,
     bool AllowParallelCalls,
-    CacheConvention CacheConvention);
+    CacheConvention CacheConvention,
+    bool WebSearchUnavailable);
 
 internal sealed class RequestValidationException(string code) : Exception(code)
 {
