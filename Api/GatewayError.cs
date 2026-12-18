@@ -2,12 +2,9 @@ using Ami.Protocol;
 
 namespace Ami.Api;
 
-internal sealed record GatewayError(int Status, string Code, string Message)
-{
-    public static GatewayError FromInput(string code)
-    {
-        return code switch
-        {
+internal sealed record GatewayError(int Status, string Code, string Message) {
+    public static GatewayError FromInput(string code) {
+        return code switch {
             "unsupported_model" => new(400, code, "Выберите модель из каталога AMI."),
             "web_search_unavailable" => new(400, code,
                 "Встроенный веб-поиск для этой модели недоступен. Запрос не отправлен."),
@@ -19,10 +16,8 @@ internal sealed record GatewayError(int Status, string Code, string Message)
         };
     }
 
-    public static GatewayError Provider(int status)
-    {
-        return status switch
-        {
+    public static GatewayError Provider(int status) {
+        return status switch {
             401 => new(401, "provider_auth", "Проверьте ключ Cloud.ru и пересоздайте контейнер."),
             403 => new(403, "provider_access", "Проверьте доступ ключа Cloud.ru к модели."),
             400 or 422 => new(status, "provider_request", "Cloud.ru отклонил формат запроса. Проверьте историю и инструменты."),
@@ -31,10 +26,8 @@ internal sealed record GatewayError(int Status, string Code, string Message)
         };
     }
 
-    public static GatewayError FromException(Exception error)
-    {
-        return error switch
-        {
+    public static GatewayError FromException(Exception error) {
+        return error switch {
             RequestValidationException validation => FromInput(validation.Code),
             BadHttpRequestException bad when bad.StatusCode == 413 => FromInput("request_too_large"),
             BadHttpRequestException or EndOfStreamException => FromInput("invalid_request"),
@@ -46,10 +39,8 @@ internal sealed record GatewayError(int Status, string Code, string Message)
 
     public static readonly GatewayError Busy = new(429, "busy", "Очередь AMI заполнена. Повторите запрос позже.");
 
-    public async Task SendAsync(HttpContext context)
-    {
-        if (context.Response.HasStarted || context.RequestAborted.IsCancellationRequested)
-        {
+    public async Task SendAsync(HttpContext context) {
+        if (context.Response.HasStarted || context.RequestAborted.IsCancellationRequested) {
             context.Abort();
             return;
         }
@@ -58,12 +49,9 @@ internal sealed record GatewayError(int Status, string Code, string Message)
         timeout.CancelAfter(TimeSpan.FromSeconds(2));
         context.Response.StatusCode = Status;
         var body = new { error = new { code = Code, type = "gateway_error", message = "AMI. " + Message } };
-        try
-        {
+        try {
             await context.Response.WriteAsJsonAsync(body, timeout.Token);
-        }
-        catch (Exception exception) when (exception is OperationCanceledException or IOException)
-        {
+        } catch (Exception exception) when (exception is OperationCanceledException or IOException) {
             context.Abort();
         }
     }

@@ -42,6 +42,7 @@ def command(*args, data=None, timeout=40, optional=False, environment=None):
         "COMPOSE_ENV_FILES",
         "AMI_PORT",
         "AMI_AUTO_COMPACT_TOKEN_LIMIT",
+        "AMI_COMPACTION_MODE",
         "AMI_UID",
         "GIGABRIDGE_PORT",
         "GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT",
@@ -118,7 +119,22 @@ def previous_route(table, port):
     return match.group(1).encode("ascii")
 
 
-def check_listener(table, port, threshold):
+def compaction_mode(value):
+    require(value in ("manual", "auto"), "AMI_COMPACTION_MODE должен быть manual или auto.")
+    return value
+
+
+def compaction_threshold(value):
+    message = "AMI_AUTO_COMPACT_TOKEN_LIMIT должен быть числом от 1 до 900000."
+    require(isinstance(value, str) and re.fullmatch("[0-9]+", value), message)
+    digits = value.lstrip("0")
+    require(1 <= len(digits) <= 6, message)
+    threshold = int(digits)
+    require(threshold <= 900000, message)
+    return threshold
+
+
+def check_listener(table, port, threshold, mode="manual"):
     previous_route(table, port)
     for endpoint in ("/health", "/models"):
         client = http.client.HTTPConnection("127.0.0.1", port, timeout=6)
@@ -133,10 +149,15 @@ def check_listener(table, port, threshold):
             require(body.get("ready") is True, "Шлюз ещё не готов.")
         else:
             (model,) = body["models"]
+            if mode == "auto":
+                threshold_matches = "auto_compact_token_limit" not in model
+            else:
+                actual_threshold = model.get("auto_compact_token_limit")
+                threshold_matches = type(actual_threshold) is int and actual_threshold == threshold
             require(
                 model["slug"] == "giga4-708b"
                 and model["display_name"] == "GigaChat 4 708B"
-                and model["auto_compact_token_limit"] == threshold
+                and threshold_matches
                 and model["supports_search_tool"] is True
                 and model["default_reasoning_level"] == "none",
                 "Изменились модель, поиск или порог сжатия.",
@@ -167,6 +188,7 @@ def fingerprint(path):
         "GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT",
         "AMI_PORT",
         "AMI_AUTO_COMPACT_TOKEN_LIMIT",
+        "AMI_COMPACTION_MODE",
         "AMI_UID",
     }
     for line in contents.decode("utf-8").splitlines():
@@ -183,6 +205,8 @@ def fingerprint(path):
                 require(
                     re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,8192}", value), "Проверьте значение ключа в .env."
                 )
+            if name == "AMI_COMPACTION_MODE":
+                compaction_mode(value)
             if name == "AMI_UID":
                 require(re.fullmatch("[1-9][0-9]{0,9}", value), "Нужен положительный числовой AMI_UID.")
     require("CLOUD_RU_API_KEY" not in allowed, "Не задан ключ Cloud.ru.")
@@ -228,8 +252,10 @@ class Installation:
         config = json.loads(command("docker", "compose", "config", "--format", "json"))
         self.project = config["name"]
         self.service = config["services"]["bridge"]
-        self.port = int(self.service["environment"]["AMI_PORT"])
-        self.threshold = int(self.service["environment"]["AMI_AUTO_COMPACT_TOKEN_LIMIT"])
+        environment = self.service["environment"]
+        self.port = int(environment["AMI_PORT"])
+        self.compaction_mode = compaction_mode(environment.get("AMI_COMPACTION_MODE", "manual"))
+        self.threshold = compaction_threshold(environment["AMI_AUTO_COMPACT_TOKEN_LIMIT"])
         self.old_volume = self.project + "_bridge_state"
         self.volume = config["volumes"]["bridge_state"]["name"]
         self.tag = command("docker", "compose", "config", "--images").decode()
@@ -275,7 +301,8 @@ class Installation:
                 )
         else:
             self.profile = read_profile(self.container, "gigabridge" if self.legacy else "ami")
-            check_listener(self.profile, self.port, self.threshold)
+            mode = "manual" if self.legacy else self.compaction_mode
+            check_listener(self.profile, self.port, self.threshold, mode)
 
     def verify_container(self, current, legacy, image):
         labels = current["Config"]["Labels"]
@@ -425,6 +452,8 @@ class Installation:
             f"AMI_PORT={self.port}",
             "--env",
             f"AMI_AUTO_COMPACT_TOKEN_LIMIT={self.threshold}",
+            "--env",
+            f"AMI_COMPACTION_MODE={self.compaction_mode}",
             candidate,
         ).decode()
         try:
@@ -449,7 +478,8 @@ class Installation:
         self.verify_files()
         table = read_profile(current, program)
         require(table == self.profile, "Изменился адрес или профиль модели.")
-        check_listener(table, self.port, self.threshold)
+        mode = "manual" if program == "gigabridge" else self.compaction_mode
+        check_listener(table, self.port, self.threshold, mode)
 
     def restore(self, manifest):
         self.verify_files()

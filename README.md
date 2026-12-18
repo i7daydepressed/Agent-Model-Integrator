@@ -21,4 +21,4 @@
 
 **Первый запрос** — «Ответь только числом. Сколько будет 17 + 26?» Ожидаемый ответ — `43`. Выбранный клиент может передавать в Cloud.ru историю, фрагменты файлов и результаты инструментов. Запросы расходуют квоту. Храните ключ и локальный адрес в секрете.
 
-[Как работает AMI](HOW_IT_WORKS.md) · [Безопасность](HOW_IT_WORKS.md#security) · [Команды](HOW_IT_WORKS.md#commands) · [Решение проблем](HOW_IT_WORKS.md#troubleshooting) · [Переход к v0.1.0](AMI_v0.0.1_to_v0.1.0_migration.md)
+[Как работает AMI](HOW_IT_WORKS.md) · [Сжатие истории](HOW_IT_WORKS.md#context) · [Безопасность](HOW_IT_WORKS.md#security) · [Команды](HOW_IT_WORKS.md#commands) · [Решение проблем](HOW_IT_WORKS.md#troubleshooting) · [Переход к v0.1.0](AMI_v0.0.1_to_v0.1.0_migration.md)

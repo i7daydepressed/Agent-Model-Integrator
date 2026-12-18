@@ -5,18 +5,15 @@ namespace Ami.Protocol;
 
 internal sealed class ReplyWriteException(Exception inner) : IOException("downstream_write", inner);
 
-internal sealed class ClientReply(HttpResponse response, PreparedChatRequest request)
-{
+internal sealed class ClientReply(HttpResponse response, PreparedChatRequest request) {
     private readonly string id = "resp_" + Guid.NewGuid().ToString("N");
     private readonly long created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     private int sequence;
     private bool terminalSent;
     public bool AttemptedWrite { get; private set; }
 
-    public async Task BeginAsync(CancellationToken cancellation)
-    {
-        if (!request.Streaming)
-        {
+    public async Task BeginAsync(CancellationToken cancellation) {
+        if (!request.Streaming) {
             return;
         }
         response.ContentType = "text/event-stream";
@@ -25,13 +22,10 @@ internal sealed class ClientReply(HttpResponse response, PreparedChatRequest req
         await SendAsync("created", new() { ["response"] = initial }, cancellation);
     }
 
-    private Dictionary<string, object?> Snapshot(string status, IReadOnlyList<JsonObject> output, ClientUsage? usage)
-    {
+    private Dictionary<string, object?> Snapshot(string status, IReadOnlyList<JsonObject> output, ClientUsage? usage) {
         Dictionary<string, object>? counters = null;
-        if (usage is not null)
-        {
-            counters = new Dictionary<string, object>
-            {
+        if (usage is not null) {
+            counters = new Dictionary<string, object> {
                 ["input_tokens"] = usage.Input,
                 ["output_tokens"] = usage.Output,
                 ["total_tokens"] = usage.Total,
@@ -39,13 +33,11 @@ internal sealed class ClientReply(HttpResponse response, PreparedChatRequest req
             };
 
             // детализация уже входит в число выходных токенов
-            if (usage.Reasoning is long reasoning)
-            {
+            if (usage.Reasoning is long reasoning) {
                 counters["output_tokens_details"] = new { reasoning_tokens = reasoning };
             }
         }
-        return new Dictionary<string, object?>
-        {
+        return new Dictionary<string, object?> {
             ["id"] = id,
             ["object"] = "response",
             ["model"] = request.Alias,
@@ -56,11 +48,9 @@ internal sealed class ClientReply(HttpResponse response, PreparedChatRequest req
         };
     }
 
-    public async Task SendAsync(string name, Dictionary<string, object?> fields, CancellationToken cancellation)
-    {
+    public async Task SendAsync(string name, Dictionary<string, object?> fields, CancellationToken cancellation) {
         cancellation.ThrowIfCancellationRequested();
-        if (!request.Streaming)
-        {
+        if (!request.Streaming) {
             return;
         }
 
@@ -73,48 +63,36 @@ internal sealed class ClientReply(HttpResponse response, PreparedChatRequest req
     }
 
     public async Task CompleteAsync(
-        string status, IReadOnlyList<JsonObject> output, ClientUsage? usage, CancellationToken cancellation)
-    {
+        string status, IReadOnlyList<JsonObject> output, ClientUsage? usage, CancellationToken cancellation) {
         Dictionary<string, object?> body = Snapshot(status, output, usage);
-        if (status == "incomplete")
-        {
+        if (status == "incomplete") {
             body["incomplete_details"] = new { reason = "max_output_tokens" };
         }
         await FinishAsync(status, body, cancellation);
     }
 
-    public async Task FailAsync(bool timeout, CancellationToken cancellation)
-    {
+    public async Task FailAsync(bool timeout, CancellationToken cancellation) {
         // даже при ошибке второй команды первая не должна попасть в итог
         Dictionary<string, object?> body = Snapshot("failed", [], null);
-        body["error"] = new
-        {
+        body["error"] = new {
             code = timeout ? "upstream_timeout" : "upstream_error",
             message = timeout ? "Время ожидания модели истекло." : "Не удалось получить корректный ответ модели."
         };
-        try
-        {
+        try {
             await FinishAsync("failed", body, cancellation);
-        }
-        catch (OperationCanceledException exception)
-        {
+        } catch (OperationCanceledException exception) {
             throw new ReplyWriteException(exception);
         }
     }
 
-    private async Task FinishAsync(string status, Dictionary<string, object?> body, CancellationToken cancellation)
-    {
+    private async Task FinishAsync(string status, Dictionary<string, object?> body, CancellationToken cancellation) {
         cancellation.ThrowIfCancellationRequested();
-        if (terminalSent)
-        {
+        if (terminalSent) {
             return;
         }
-        if (request.Streaming)
-        {
+        if (request.Streaming) {
             await SendAsync(status, new() { ["response"] = body }, cancellation);
-        }
-        else
-        {
+        } else {
             response.ContentType = "application/json; charset=utf-8";
             response.Headers.CacheControl = "no-store";
             string data = JsonSerializer.Serialize(body, ChatAdapter.Json);
@@ -123,18 +101,14 @@ internal sealed class ClientReply(HttpResponse response, PreparedChatRequest req
         terminalSent = true;
     }
 
-    private async Task WriteAsync(string data, CancellationToken cancellation)
-    {
+    private async Task WriteAsync(string data, CancellationToken cancellation) {
         // проверяем срок до начала кадра, чтобы ошибка чтения еще могла получить финал
         cancellation.ThrowIfCancellationRequested();
         AttemptedWrite = true;
-        try
-        {
+        try {
             await response.WriteAsync(data, cancellation);
             await response.Body.FlushAsync(cancellation);
-        }
-        catch (Exception exception) when (exception is IOException or InvalidOperationException or OperationCanceledException)
-        {
+        } catch (Exception exception) when (exception is IOException or InvalidOperationException or OperationCanceledException) {
             throw new ReplyWriteException(exception);
         }
     }

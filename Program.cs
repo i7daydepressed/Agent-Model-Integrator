@@ -6,15 +6,11 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 
 namespace Ami;
 
-internal static class Program
-{
-    public static async Task<int> Main(string[] args)
-    {
+internal static class Program {
+    public static async Task<int> Main(string[] args) {
         string stage = "port";
-        try
-        {
-            if (OperatingSystem.IsLinux() && Environment.IsPrivilegedProcess)
-            {
+        try {
+            if (OperatingSystem.IsLinux() && Environment.IsPrivilegedProcess) {
                 Console.Error.WriteLine("AMI: [user] запустите службу от непривилегированного пользователя.");
                 return 1;
             }
@@ -22,16 +18,14 @@ internal static class Program
             bool serve = args is [] or ["serve"];
             int port = GatewaySettings.Port;
             stage = "address";
-            if (args is ["import-route"])
-            {
+            if (args is ["import-route"]) {
                 // при разных владельцах файлов переносим только значение старого адреса из закрытого канала
                 char[] buffer = new char[49];
                 int count = Console.In.ReadBlock(buffer, 0, buffer.Length);
                 LocalAddress.ImportLegacy(port, new string(buffer, 0, count));
                 return 0;
             }
-            if (!serve)
-            {
+            if (!serve) {
                 LocalAddress existing = LocalAddress.Load(port, allowCreation: false);
                 stage = "command";
                 return await LocalCommands.RunAsync(existing, args);
@@ -39,7 +33,7 @@ internal static class Program
 
             stage = "settings";
             GatewaySettings settings = GatewaySettings.Load();
-            int compactAt = GatewaySettings.CompactAt;
+            int? compactAt = GatewaySettings.ReadCompactionLimit();
 
             stage = "credential";
             string key = CloudCredential.Load();
@@ -52,12 +46,9 @@ internal static class Program
             using var gateway = new Gateway(settings, key);
             await RunServerAsync(address, catalog, gateway);
             return 0;
-        }
-        catch (Exception error)
-        {
+        } catch (Exception error) {
             // сообщаем только фиксированные коды, текст исключения может содержать ключ или приватный путь
-            string reason = error switch
-            {
+            string reason = error switch {
                 UnauthorizedAccessException => "permission",
                 FileNotFoundException or DirectoryNotFoundException => "missing",
                 InvalidDataException or System.Text.Json.JsonException => "format",
@@ -69,8 +60,7 @@ internal static class Program
         }
     }
 
-    private static async Task RunServerAsync(LocalAddress address, byte[] catalog, Gateway gateway)
-    {
+    private static async Task RunServerAsync(LocalAddress address, byte[] catalog, Gateway gateway) {
         WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => ConfigureServer(options, address.Port));
@@ -83,8 +73,7 @@ internal static class Program
         await app.RunAsync();
     }
 
-    private static void ConfigureServer(KestrelServerOptions options, int port)
-    {
+    private static void ConfigureServer(KestrelServerOptions options, int port) {
         options.AddServerHeader = false;
         options.ListenAnyIP(port, endpoint => endpoint.Protocols = HttpProtocols.Http1);
         options.Limits.MaxRequestBodySize = GatewaySettings.MaximumRequestBytes;
@@ -95,8 +84,7 @@ internal static class Program
         options.Limits.MaxConcurrentConnections = 64;
     }
 
-    private static void ReportReady()
-    {
+    private static void ReportReady() {
         Console.WriteLine("AMI: локальный шлюз готов.");
     }
 }

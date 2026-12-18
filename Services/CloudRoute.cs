@@ -5,20 +5,17 @@ using Ami.Protocol;
 
 namespace Ami.Services;
 
-internal sealed class CloudRoute : IDisposable
-{
+internal sealed class CloudRoute : IDisposable {
     private static readonly Uri Endpoint = new("https://foundation-models.api.cloud.ru/v1/chat/completions");
     private readonly HttpClient client;
 
     public ConcurrencyLimiter Places { get; }
     public ChatAdapterOptions Options { get; }
 
-    public CloudRoute(RouteSettings route, string key)
-    {
+    public CloudRoute(RouteSettings route, string key) {
         Options = new ChatAdapterOptions(route.Alias, route.ProviderModel, route.CacheConvention);
         Places = CreateLimit(route.ParallelRequests, route.QueueLength);
-        var transport = new SocketsHttpHandler
-        {
+        var transport = new SocketsHttpHandler {
             AllowAutoRedirect = false,
             UseCookies = false,
             UseProxy = false,
@@ -35,10 +32,8 @@ internal sealed class CloudRoute : IDisposable
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
     }
 
-    internal static ConcurrencyLimiter CreateLimit(int active, int waiting = 0)
-    {
-        var options = new ConcurrencyLimiterOptions
-        {
+    internal static ConcurrencyLimiter CreateLimit(int active, int waiting = 0) {
+        var options = new ConcurrencyLimiterOptions {
             PermitLimit = active,
             QueueLimit = waiting,
             QueueProcessingOrder = QueueProcessingOrder.OldestFirst
@@ -46,8 +41,7 @@ internal sealed class CloudRoute : IDisposable
         return new ConcurrencyLimiter(options);
     }
 
-    public async Task<HttpResponseMessage> SendAsync(byte[] payload, CancellationToken cancellation)
-    {
+    public async Task<HttpResponseMessage> SendAsync(byte[] payload, CancellationToken cancellation) {
         using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint);
         request.Content = new ByteArrayContent(payload);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
@@ -59,8 +53,7 @@ internal sealed class CloudRoute : IDisposable
         return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation);
     }
 
-    public void Dispose()
-    {
+    public void Dispose() {
         Places.Dispose();
         client.Dispose();
     }

@@ -3,8 +3,7 @@ using System.Text.Json.Nodes;
 
 namespace Ami.Protocol;
 
-internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
-{
+internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply) {
     private const int MaximumOutputBytes = 1024 * 1024;
     private const int MaximumCalls = 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -16,12 +15,9 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
     private ClientUsage? usage;
     private int outputBytes;
 
-    public async Task ReadAsync(Stream source, CancellationToken cancellation)
-    {
-        await foreach (string data in ServerEvents.ReadAsync(source, cancellation))
-        {
-            if (data == "[DONE]")
-            {
+    public async Task ReadAsync(Stream source, CancellationToken cancellation) {
+        await foreach (string data in ServerEvents.ReadAsync(source, cancellation)) {
+            if (data == "[DONE]") {
                 await CompleteAsync(cancellation);
                 return;
             }
@@ -31,59 +27,46 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
         }
     }
 
-    private async Task ReadFrameAsync(JsonObject frame, CancellationToken cancellation)
-    {
-        if (frame["error"] is not null)
-        {
+    private async Task ReadFrameAsync(JsonObject frame, CancellationToken cancellation) {
+        if (frame["error"] is not null) {
             throw UpstreamError();
         }
-        if (frame["usage"] is JsonNode statistics)
-        {
-            if (usage is not null)
-            {
+        if (frame["usage"] is JsonNode statistics) {
+            if (usage is not null) {
                 throw UpstreamError();
             }
             usage = NormalizeUsage(statistics);
         }
         JsonArray choices = frame["choices"]?.AsArray() ?? throw UpstreamError();
-        if (choices.Count == 0)
-        {
+        if (choices.Count == 0) {
             return;
         }
-        if (finish is not null || choices.Count != 1)
-        {
+        if (finish is not null || choices.Count != 1) {
             throw UpstreamError();
         }
         JsonNode choice = choices[0]?.AsObject() ?? throw UpstreamError();
-        if (choice["index"]?.GetValue<int>() != 0)
-        {
+        if (choice["index"]?.GetValue<int>() != 0) {
             throw UpstreamError();
         }
         finish = choice["finish_reason"]?.GetValue<string>();
         JsonObject? delta = choice["delta"]?.AsObject();
-        if (delta is null)
-        {
-            if (finish is null)
-            {
+        if (delta is null) {
+            if (finish is null) {
                 throw UpstreamError();
             }
             return;
         }
-        if (delta["content"]?.GetValue<string>() is { Length: > 0 } part)
-        {
+        if (delta["content"]?.GetValue<string>() is { Length: > 0 } part) {
             await ForwardTextAsync(part, cancellation);
         }
-        if (delta["tool_calls"] is JsonNode tools)
-        {
-            foreach (JsonNode? fragment in tools.AsArray())
-            {
+        if (delta["tool_calls"] is JsonNode tools) {
+            foreach (JsonNode? fragment in tools.AsArray()) {
                 AppendCall(fragment?.AsObject() ?? throw UpstreamError());
             }
         }
     }
 
-    private ClientUsage NormalizeUsage(JsonNode usageFrame)
-    {
+    private ClientUsage NormalizeUsage(JsonNode usageFrame) {
         long input = ReadCounter(usageFrame, "prompt_tokens");
         long output = ReadCounter(usageFrame, "completion_tokens");
         long total = ReadCounter(usageFrame, "total_tokens");
@@ -96,10 +79,8 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
     private static long ReadCounter(JsonNode usageFrame, string name) =>
         usageFrame[name]?.GetValue<long>() ?? throw UpstreamError();
 
-    private JsonObject Message(string status, JsonArray content)
-    {
-        return new JsonObject
-        {
+    private JsonObject Message(string status, JsonArray content) {
+        return new JsonObject {
             ["type"] = "message",
             ["id"] = messageId,
             ["role"] = "assistant",
@@ -108,20 +89,16 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
         };
     }
 
-    private static JsonObject TextPart(string value)
-    {
-        return new JsonObject
-        {
+    private static JsonObject TextPart(string value) {
+        return new JsonObject {
             ["type"] = "output_text",
             ["text"] = value,
             ["annotations"] = new JsonArray()
         };
     }
 
-    private Dictionary<string, object?> TextFields(string field, object value)
-    {
-        return new Dictionary<string, object?>
-        {
+    private Dictionary<string, object?> TextFields(string field, object value) {
+        return new Dictionary<string, object?> {
             ["item_id"] = messageId,
             ["output_index"] = 0,
             ["content_index"] = 0,
@@ -129,15 +106,12 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
         };
     }
 
-    private async Task ForwardTextAsync(string part, CancellationToken cancellation)
-    {
-        if (calls.Count != 0)
-        {
+    private async Task ForwardTextAsync(string part, CancellationToken cancellation) {
+        if (calls.Count != 0) {
             throw UpstreamError();
         }
         SpendOutputBytes(part);
-        if (text.Length == 0)
-        {
+        if (text.Length == 0) {
             JsonObject start = Message("in_progress", new JsonArray());
             await reply.SendAsync("output_item.added", new() { ["output_index"] = 0, ["item"] = start }, cancellation);
             await reply.SendAsync("content_part.added", TextFields("part", TextPart("")), cancellation);
@@ -146,23 +120,18 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
         await reply.SendAsync("output_text.delta", TextFields("delta", part), cancellation);
     }
 
-    private void AppendCall(JsonObject fragment)
-    {
-        if (text.Length != 0 || request.ToolChoice == "none")
-        {
+    private void AppendCall(JsonObject fragment) {
+        if (text.Length != 0 || request.ToolChoice == "none") {
             throw UpstreamError();
         }
         int index = fragment["index"]?.GetValue<int>() ?? throw UpstreamError();
-        if (index is < 0 or >= MaximumCalls || (!request.AllowParallelCalls && index != 0))
-        {
+        if (index is < 0 or >= MaximumCalls || (!request.AllowParallelCalls && index != 0)) {
             throw UpstreamError();
         }
-        if (fragment["type"] is JsonNode kind && kind.GetValue<string>() != "function")
-        {
+        if (fragment["type"] is JsonNode kind && kind.GetValue<string>() != "function") {
             throw UpstreamError();
         }
-        if (!calls.TryGetValue(index, out FunctionParts? parts))
-        {
+        if (!calls.TryGetValue(index, out FunctionParts? parts)) {
             parts = new FunctionParts();
             calls.Add(index, parts);
         }
@@ -172,10 +141,8 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
         AppendCallPart(parts.Arguments, function?["arguments"]);
     }
 
-    private void AppendCallPart(StringBuilder destination, JsonNode? value)
-    {
-        if (value is null)
-        {
+    private void AppendCallPart(StringBuilder destination, JsonNode? value) {
+        if (value is null) {
             return;
         }
         string part = value.GetValue<string>();
@@ -183,57 +150,47 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
         destination.Append(part);
     }
 
-    private void SpendOutputBytes(string value)
-    {
+    private void SpendOutputBytes(string value) {
         outputBytes += StrictUtf8.GetByteCount(value);
-        if (outputBytes > MaximumOutputBytes)
-        {
+        if (outputBytes > MaximumOutputBytes) {
             throw UpstreamError();
         }
     }
 
-    private async Task CompleteAsync(CancellationToken cancellation)
-    {
-        if (finish == "length")
-        {
+    private async Task CompleteAsync(CancellationToken cancellation) {
+        if (finish == "length") {
             IReadOnlyList<JsonObject> output = text.Length == 0
                 ? []
                 : [await CompleteTextAsync("incomplete", cancellation)];
             await reply.CompleteAsync("incomplete", output, usage, cancellation);
             return;
         }
-        if (finish == "stop" && text.Length != 0 && request.ToolChoice != "required")
-        {
+        if (finish == "stop" && text.Length != 0 && request.ToolChoice != "required") {
             JsonObject message = await CompleteTextAsync("completed", cancellation);
             await reply.CompleteAsync("completed", [message], usage, cancellation);
             return;
         }
-        if (finish != "tool_calls" || calls.Count == 0)
-        {
+        if (finish != "tool_calls" || calls.Count == 0) {
             throw UpstreamError();
         }
 
         // проверяем всю группу до передачи первой команды
         var unique = new HashSet<string>(StringComparer.Ordinal);
         var outputCalls = new List<JsonObject>(calls.Count);
-        for (int index = 0; index < calls.Count; index++)
-        {
+        for (int index = 0; index < calls.Count; index++) {
             cancellation.ThrowIfCancellationRequested();
-            if (!calls.TryGetValue(index, out FunctionParts? call) || !unique.Add(call.Id.ToString()))
-            {
+            if (!calls.TryGetValue(index, out FunctionParts? call) || !unique.Add(call.Id.ToString())) {
                 throw UpstreamError();
             }
             outputCalls.Add(BuildItem(call, cancellation));
         }
-        for (int index = 0; index < outputCalls.Count; index++)
-        {
+        for (int index = 0; index < outputCalls.Count; index++) {
             await SendCallAsync(index, outputCalls[index], cancellation);
         }
         await reply.CompleteAsync("completed", outputCalls, usage, cancellation);
     }
 
-    private async Task<JsonObject> CompleteTextAsync(string status, CancellationToken cancellation)
-    {
+    private async Task<JsonObject> CompleteTextAsync(string status, CancellationToken cancellation) {
         string value = text.ToString();
         JsonObject part = TextPart(value);
         await reply.SendAsync("output_text.done", TextFields("text", value), cancellation);
@@ -243,65 +200,53 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
         return message;
     }
 
-    private JsonObject BuildItem(FunctionParts call, CancellationToken cancellation)
-    {
+    private JsonObject BuildItem(FunctionParts call, CancellationToken cancellation) {
         string callId = call.Id.ToString();
         string wireName = call.Name.ToString();
         if (string.IsNullOrWhiteSpace(callId) || request.PreviousCalls.Contains(callId)
             || !request.Names.TryGetValue(wireName, out ToolName? original)
-            || (request.SelectedTool is not null && request.SelectedTool != wireName))
-        {
+            || (request.SelectedTool is not null && request.SelectedTool != wireName)) {
             throw UpstreamError();
         }
         string arguments = call.Arguments.ToString();
         JsonObject parsed = JsonInput.ParseObject(arguments, cancellation);
 
-        var item = new JsonObject
-        {
+        var item = new JsonObject {
             ["id"] = (original.Search ? "tsc_" : "fc_") + Guid.NewGuid().ToString("N"),
             ["call_id"] = callId,
             ["status"] = "completed"
         };
-        if (original.Search)
-        {
+        if (original.Search) {
             item["type"] = "tool_search_call";
             item["execution"] = "client";
             item["arguments"] = parsed;
-        }
-        else
-        {
+        } else {
             item["type"] = "function_call";
             item["name"] = original.Name;
             item["arguments"] = arguments;
-            if (original.Namespace is not null)
-            {
+            if (original.Namespace is not null) {
                 item["namespace"] = original.Namespace;
             }
         }
         return item;
     }
 
-    private async Task SendCallAsync(int index, JsonObject item, CancellationToken cancellation)
-    {
+    private async Task SendCallAsync(int index, JsonObject item, CancellationToken cancellation) {
         bool function = item["type"]?.GetValue<string>() == "function_call";
         JsonNode start = item.DeepClone();
         start["status"] = "in_progress";
-        if (function)
-        {
+        if (function) {
             start["arguments"] = "";
         }
         await reply.SendAsync("output_item.added", new() { ["output_index"] = index, ["item"] = start }, cancellation);
-        if (function)
-        {
-            var fields = new Dictionary<string, object?>
-            {
+        if (function) {
+            var fields = new Dictionary<string, object?> {
                 ["item_id"] = item["id"],
                 ["output_index"] = index,
                 ["delta"] = item["arguments"]
             };
             await reply.SendAsync("function_call_arguments.delta", fields, cancellation);
-            fields = new()
-            {
+            fields = new() {
                 ["item_id"] = item["id"],
                 ["output_index"] = index,
                 ["arguments"] = item["arguments"],
@@ -314,8 +259,7 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
 
     private static InvalidDataException UpstreamError() => new("upstream_stream");
 
-    private sealed class FunctionParts
-    {
+    private sealed class FunctionParts {
         public StringBuilder Id { get; } = new();
         public StringBuilder Name { get; } = new();
         public StringBuilder Arguments { get; } = new();

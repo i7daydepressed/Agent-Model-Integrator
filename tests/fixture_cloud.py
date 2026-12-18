@@ -236,6 +236,8 @@ class Handler(BaseHTTPRequestHandler):
             "BURST",
             "HIGH",
             "LOW",
+            "AUTO_LOW",
+            "AUTO_HIGH",
             "SECOND",
             "INTEGRITY",
             "ROUTE_A",
@@ -270,9 +272,10 @@ class Handler(BaseHTTPRequestHandler):
         usage = dict(prompt_tokens=20, completion_tokens=3, total_tokens=23)
         if mode in ("CACHE", "CACHE_IN_TOTAL", "CACHED_PART"):
             usage["prompt_tokens_details"] = {"cached_tokens": 7}
-        if mode in ("HIGH", "LOW"):
-            # проверяем границу на счетчиках, реального длинного диалога нет
-            fresh = 257990 if mode == "HIGH" else 257989
+        boundaries = {"LOW": 257999, "HIGH": 258000, "AUTO_LOW": 899999, "AUTO_HIGH": 900000}
+        if mode in boundaries:
+            # счетчик клиента включает семь кешированных токенов и три выходных
+            fresh = boundaries[mode] - 7 - 3
             usage = dict(
                 prompt_tokens=fresh,
                 completion_tokens=3,

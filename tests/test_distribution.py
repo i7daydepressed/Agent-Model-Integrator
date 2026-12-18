@@ -34,6 +34,7 @@ class DistributionTests(unittest.TestCase):
         ):
             self.assertNotIn(name, FILES)
         for name in (
+            ".editorconfig",
             "Program.cs",
             "AgentModelIntegrator.csproj",
             "appsettings.json",

@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_NAME = "AgentModelIntegrator"
 FILES = (
     ".dockerignore",
+    ".editorconfig",
     ".env.example",
     ".gitattributes",
     ".github/workflows/checks.yml",
@@ -94,7 +95,7 @@ def sources(root):
                 for line in text.splitlines()
                 if line.strip() and not line.lstrip().startswith("#")
             ]
-            if values != ["CLOUD_RU_API_KEY=", "AMI_AUTO_COMPACT_TOKEN_LIMIT=258000"]:
+            if values != ["CLOUD_RU_API_KEY=", "AMI_COMPACTION_MODE=manual", "AMI_AUTO_COMPACT_TOKEN_LIMIT=258000"]:
                 raise ValueError("Expected a blank example key and the default compaction threshold")
         result[name] = data
     return result

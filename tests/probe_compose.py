@@ -275,7 +275,7 @@ class Sandbox:
         destination.write_text(json.dumps(self.settings))
         destination.chmod(0o644)
 
-    def new_key(self, limit=258000):
+    def new_key(self, limit=258000, mode=None):
         marker = "test-" + secrets.token_hex(24)
         self.markers.append(marker.encode())
         expected = hashlib.sha256(("Bearer " + marker).encode()).hexdigest()
@@ -284,6 +284,7 @@ class Sandbox:
         configuration.write_text(
             f"CLOUD_RU_API_KEY={marker}\nCOMPOSE_PROJECT_NAME={self.project}\n"
             f"AMI_PORT={self.port}\nAMI_AUTO_COMPACT_TOKEN_LIMIT={limit}\nAMI_UID={self.uid}\n"
+            + (f"AMI_COMPACTION_MODE={mode}\n" if mode is not None else "")
         )
         configuration.chmod(0o600)
 
@@ -329,6 +330,7 @@ class Sandbox:
             (self.uid, [], b"[credential]"),
             (self.uid, ["--env", "AMI_PORT=0"], b"[port]"),
             (self.uid, ["--env", "AMI_AUTO_COMPACT_TOKEN_LIMIT=bad"], b"[settings]"),
+            (self.uid, ["--env", "AMI_COMPACTION_MODE=unknown"], b"[settings]"),
             # одноразовый ключ доступен, том с адресом отсутствует, корень только для чтения
             (self.uid, ["--volume", test_file], b"[address]"),
         )
@@ -425,7 +427,12 @@ def verify_limit(sandbox, expected):
         response = conn.getresponse()
         check(response.status == 200, "Каталог недоступен")
         models = json.loads(response.read())["models"]
-        check(all(row["auto_compact_token_limit"] == expected for row in models), "Порог сводки")
+        check(models and all(row["context_window"] == 1000000 and row["effective_context_window_percent"] == 95
+                             for row in models), "Размер окна")
+        if expected is None:
+            check(all("auto_compact_token_limit" not in row for row in models), "Порог выбирает клиент")
+        else:
+            check(all(row["auto_compact_token_limit"] == expected for row in models), "Порог сводки")
     finally:
         conn.close()
 
@@ -440,7 +447,14 @@ def run(sandbox, codex, app_binary):
     regressions = run_cases(sandbox.base, lambda: sandbox.stats()["requests"])
     print(f"PASS: Responses {len(scenarios)}, дополнительные сценарии {len(regressions)}")
     check_sandbox(sandbox)
-    sandbox.new_key(limit=200000)
+    sandbox.new_key(limit=200000, mode="auto")
+    sandbox.recreate()
+    verify_limit(sandbox, None)
+    if codex:
+        from probe_codex import auto_compaction
+
+        print("PASS: auto", auto_compaction(app_binary or codex, sandbox.base, sandbox.stats))
+    sandbox.new_key(limit=200000, mode="manual")
     sandbox.recreate()
     verify_limit(sandbox, 200000)
     check_smoke(sandbox)

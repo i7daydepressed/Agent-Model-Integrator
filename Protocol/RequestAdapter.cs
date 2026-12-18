@@ -5,21 +5,18 @@ using System.Text.Json.Nodes;
 
 namespace Ami.Protocol;
 
-internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationToken cancellation)
-{
+internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationToken cancellation) {
     private const int MaximumToolsBytes = 256 * 1024;
     private const int MaximumBodyBytes = 12 * 1024 * 1024;
     private const string SearchName = "tool_search";
 
-    private static readonly HashSet<string> AdapterFields = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> AdapterFields = new(StringComparer.Ordinal) {
         "api_key", "api_base", "api_version", "base_url", "headers", "extra_headers", "extra_body",
         "litellm_params", "mock_response", "custom_llm_provider", "fallbacks", "model_list",
         "router_settings", "proxy_server_request"
     };
 
-    private static readonly HashSet<string> RequestFields = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> RequestFields = new(StringComparer.Ordinal) {
         "model", "input", "instructions", "stream", "tools", "tool_choice", "parallel_tool_calls",
         "reasoning", "reasoning_effort", "include", "store", "text", "verbosity", "max_output_tokens",
         "previous_response_id", "prompt_cache_key", "metadata", "client_metadata", "service_tier"
@@ -37,86 +34,68 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
     private bool receivingResults;
     private bool webSearchUnavailable;
 
-    public PreparedChatRequest Translate(JsonObject input)
-    {
+    public PreparedChatRequest Translate(JsonObject input) {
         cancellation.ThrowIfCancellationRequested();
-        foreach ((string field, _) in input)
-        {
-            if (AdapterFields.Contains(field))
-            {
+        foreach ((string field, _) in input) {
+            if (AdapterFields.Contains(field)) {
                 throw new RequestValidationException("adapter_override");
             }
-            if (!RequestFields.Contains(field))
-            {
+            if (!RequestFields.Contains(field)) {
                 throw InvalidRequest();
             }
         }
-        if (ReadString(input, "model") != options.Alias)
-        {
+        if (ReadString(input, "model") != options.Alias) {
             throw new RequestValidationException("unsupported_model");
         }
 
         bool streaming = input["stream"]?.GetValue<bool>() ?? false;
         bool allowParallelCalls = input["parallel_tool_calls"]?.GetValue<bool>() ?? true;
         ValidateClientOptions(input);
-        if (input["tools"] is JsonNode tools)
-        {
+        if (input["tools"] is JsonNode tools) {
             AddTools(tools.AsArray(), offeredByClient: true);
         }
-        if (input["instructions"] is JsonNode instructions)
-        {
+        if (input["instructions"] is JsonNode instructions) {
             AppendMessage("system", instructions.GetValue<string>());
         }
-        if (input["input"] is JsonValue text)
-        {
+        if (input["input"] is JsonValue text) {
             AppendMessage("user", text.GetValue<string>());
-        }
-        else
-        {
-            foreach (JsonNode? entry in ReadArray(input, "input"))
-            {
+        } else {
+            foreach (JsonNode? entry in ReadArray(input, "input")) {
                 cancellation.ThrowIfCancellationRequested();
                 AddEntry(entry?.AsObject() ?? throw InvalidRequest());
             }
         }
-        if (messages.Count == 0 || expectedResults.Count != 0)
-        {
+        if (messages.Count == 0 || expectedResults.Count != 0) {
             throw InvalidRequest();
         }
 
-        var chat = new JsonObject
-        {
+        var chat = new JsonObject {
             ["model"] = options.ProviderModel,
             ["messages"] = messages,
             ["stream"] = true,
             ["stream_options"] = new JsonObject { ["include_usage"] = true }
         };
-        if (input["max_output_tokens"] is JsonNode maximum)
-        {
+        if (input["max_output_tokens"] is JsonNode maximum) {
             int maxTokens = maximum.GetValue<int>();
-            if (maxTokens <= 0)
-            {
+            if (maxTokens <= 0) {
                 throw InvalidRequest();
             }
             chat["max_tokens"] = maxTokens;
         }
 
         (string choice, string? selectedTool) = ReadToolChoice(input["tool_choice"]);
-        if (definitions.Count != 0)
-        {
+        if (definitions.Count != 0) {
             var functions = new JsonArray(definitions.Values.ToArray());
             chat["tools"] = functions;
             chat["tool_choice"] = selectedTool is null
                 ? JsonValue.Create(choice)
-                : new JsonObject
-                {
+                : new JsonObject {
                     ["type"] = "function",
                     ["function"] = new JsonObject { ["name"] = selectedTool }
                 };
         }
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(chat, ChatAdapter.Json);
-        if (payload.Length > MaximumBodyBytes)
-        {
+        if (payload.Length > MaximumBodyBytes) {
             throw new RequestValidationException("request_too_large");
         }
 
@@ -125,126 +104,96 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
             allowParallelCalls, options.CacheConvention, webSearchUnavailable);
     }
 
-    private static void ValidateClientOptions(JsonObject input)
-    {
-        if (input["previous_response_id"] is not null || input["store"]?.GetValue<bool>() == true)
-        {
+    private static void ValidateClientOptions(JsonObject input) {
+        if (input["previous_response_id"] is not null || input["store"]?.GetValue<bool>() == true) {
             throw InvalidRequest();
         }
         // codex может прислать настройки представления даже для текстового маршрута
-        if (input["include"] is JsonNode include)
-        {
-            foreach (JsonNode? entry in include.AsArray())
-            {
-                if (entry?.GetValue<string>() != "reasoning.encrypted_content")
-                {
+        if (input["include"] is JsonNode include) {
+            foreach (JsonNode? entry in include.AsArray()) {
+                if (entry?.GetValue<string>() != "reasoning.encrypted_content") {
                     throw InvalidRequest();
                 }
             }
         }
         _ = OptionalString(input, "prompt_cache_key");
-        if (OptionalString(input, "service_tier") is string tier && tier is not ("auto" or "default"))
-        {
+        if (OptionalString(input, "service_tier") is string tier && tier is not ("auto" or "default")) {
             throw InvalidRequest();
         }
         // служебные сведения Codex остаются в локальном запросе
-        if (input["client_metadata"] is JsonNode clientMetadata)
-        {
+        if (input["client_metadata"] is JsonNode clientMetadata) {
             _ = clientMetadata.AsObject();
         }
-        if (input["metadata"] is JsonNode metadata)
-        {
-            foreach ((string _, JsonNode? value) in metadata.AsObject())
-            {
+        if (input["metadata"] is JsonNode metadata) {
+            foreach ((string _, JsonNode? value) in metadata.AsObject()) {
                 _ = value?.GetValue<string>();
             }
         }
-        if (input["reasoning"] is JsonNode reasoning)
-        {
-            foreach ((string key, JsonNode? value) in reasoning.AsObject())
-            {
+        if (input["reasoning"] is JsonNode reasoning) {
+            foreach ((string key, JsonNode? value) in reasoning.AsObject()) {
                 string? setting = value?.GetValue<string>();
                 if (key is not ("effort" or "summary") ||
-                    (key == "summary" && setting is not (null or "auto" or "none" or "detailed" or "concise")))
-                {
+                    (key == "summary" && setting is not (null or "auto" or "none" or "detailed" or "concise"))) {
                     throw InvalidRequest();
                 }
             }
         }
-        if (input["reasoning_effort"] is JsonNode effort)
-        {
+        if (input["reasoning_effort"] is JsonNode effort) {
             _ = effort.GetValue<string>();
         }
-        if (input["verbosity"] is JsonNode verbosity)
-        {
+        if (input["verbosity"] is JsonNode verbosity) {
             _ = verbosity.GetValue<string>();
         }
-        if (input["text"] is JsonNode text)
-        {
-            foreach ((string key, JsonNode? value) in text.AsObject())
-            {
-                if (key == "verbosity")
-                {
+        if (input["text"] is JsonNode text) {
+            foreach ((string key, JsonNode? value) in text.AsObject()) {
+                if (key == "verbosity") {
                     _ = value?.GetValue<string>();
-                }
-                else if (key != "format" || value is not JsonObject format
-                    || format.Count != 1 || ReadString(format, "type") != "text")
-                {
+                } else if (key != "format" || value is not JsonObject format
+                      || format.Count != 1 || ReadString(format, "type") != "text") {
                     throw InvalidRequest();
                 }
             }
         }
     }
 
-    private (string Choice, string? SelectedTool) ReadToolChoice(JsonNode? value)
-    {
-        if (value is JsonObject selected)
-        {
+    private (string Choice, string? SelectedTool) ReadToolChoice(JsonNode? value) {
+        if (value is JsonObject selected) {
             string kind = ReadString(selected, "type");
-            if (kind == "web_search")
-            {
+            if (kind == "web_search") {
                 throw new RequestValidationException("web_search_unavailable");
             }
-            if (kind != "function")
-            {
+            if (kind != "function") {
                 throw InvalidRequest();
             }
             var original = new ToolName(OptionalString(selected, "namespace"), ReadNonemptyString(selected, "name"));
             ValidateName(original);
             string wireName = original.WireName;
-            if (!names.TryGetValue(wireName, out ToolName? defined) || defined != original)
-            {
+            if (!names.TryGetValue(wireName, out ToolName? defined) || defined != original) {
                 throw InvalidRequest();
             }
             return ("required", wireName);
         }
 
         string choice = value?.GetValue<string>() ?? "auto";
-        if (webSearchUnavailable && choice == "required")
-        {
+        if (webSearchUnavailable && choice == "required") {
             throw new RequestValidationException("web_search_unavailable");
         }
-        if (choice is not ("auto" or "none" or "required") || (choice == "required" && definitions.Count == 0))
-        {
+        if (choice is not ("auto" or "none" or "required") || (choice == "required" && definitions.Count == 0)) {
             throw InvalidRequest();
         }
         // 708b отклоняет автоматический выбор после текста ассистента
-        if (choice == "auto" && definitions.Count != 0 && ReadString(messages[^1]!, "role") == "assistant")
-        {
+        if (choice == "auto" && definitions.Count != 0 && ReadString(messages[^1]!, "role") == "assistant") {
             choice = "none";
         }
         return (choice, null);
     }
 
-    private void AddEntry(JsonObject item)
-    {
+    private void AddEntry(JsonObject item) {
         string kind = OptionalString(item, "type") ?? "message";
-        switch (kind)
-        {
+        switch (kind) {
             case "message" when expectedResults.Count == 0:
                 string role = ReadString(item, "role");
-                if (role is not ("system" or "user" or "developer" or "assistant"))
-                {
+                if (role is not ("system" or "user" or "developer" or "assistant")) {
                     throw InvalidRequest();
                 }
                 AppendMessage(role == "developer" ? "system" : role, ReadText(item["content"]));
@@ -262,19 +211,15 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
         }
     }
 
-    private static string ReadText(JsonNode? value)
-    {
-        if (value is JsonValue literal)
-        {
+    private static string ReadText(JsonNode? value) {
+        if (value is JsonValue literal) {
             return literal.GetValue<string>();
         }
 
         var textParts = new List<string>();
         JsonArray parts = value?.AsArray() ?? throw InvalidRequest();
-        foreach (JsonNode? part in parts)
-        {
-            if (part is null || ReadString(part, "type") is not ("text" or "input_text" or "output_text"))
-            {
+        foreach (JsonNode? part in parts) {
+            if (part is null || ReadString(part, "type") is not ("text" or "input_text" or "output_text")) {
                 throw InvalidRequest();
             }
             textParts.Add(ReadString(part, "text"));
@@ -282,30 +227,24 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
         return string.Join('\n', textParts);
     }
 
-    private void AppendMessage(string role, string text)
-    {
+    private void AppendMessage(string role, string text) {
         messages.Add(new JsonObject { ["role"] = role, ["content"] = text });
     }
 
-    private void AddCall(JsonObject item, bool search)
-    {
+    private void AddCall(JsonObject item, bool search) {
         string id = ReadNonemptyString(item, "call_id");
-        if (receivingResults || !callIds.Add(id))
-        {
+        if (receivingResults || !callIds.Add(id)) {
             throw InvalidRequest();
         }
 
         ToolName original;
         string arguments;
-        if (search)
-        {
+        if (search) {
             ValidateClientExecution(item);
             original = new ToolName(null, SearchName, Search: true);
             JsonObject parameters = item["arguments"]?.AsObject() ?? throw InvalidRequest();
             arguments = parameters.ToJsonString(ChatAdapter.Json);
-        }
-        else
-        {
+        } else {
             original = new ToolName(OptionalString(item, "namespace"), ReadNonemptyString(item, "name"));
             ValidateName(original);
             arguments = ReadString(item, "arguments");
@@ -316,13 +255,11 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
         CheckIdentity(names, original, wireName);
         CheckIdentity(historicalNames, original, wireName);
         historicalNames.TryAdd(wireName, original);
-        if (activeCalls is null)
-        {
+        if (activeCalls is null) {
             activeCalls = new JsonArray();
             messages.Add(new JsonObject { ["role"] = "assistant", ["tool_calls"] = activeCalls });
         }
-        activeCalls.Add(new JsonObject
-        {
+        activeCalls.Add(new JsonObject {
             ["type"] = "function",
             ["id"] = id,
             ["function"] = new JsonObject { ["name"] = wireName, ["arguments"] = arguments }
@@ -330,57 +267,45 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
         expectedResults.Add(id, search ? "tool_search_output" : "function_call_output");
     }
 
-    private void AddResult(JsonObject item, string kind)
-    {
+    private void AddResult(JsonObject item, string kind) {
         string id = ReadNonemptyString(item, "call_id");
-        if (!expectedResults.Remove(id, out string? expected) || expected != kind)
-        {
+        if (!expectedResults.Remove(id, out string? expected) || expected != kind) {
             throw InvalidRequest();
         }
         receivingResults = expectedResults.Count != 0;
-        if (!receivingResults)
-        {
+        if (!receivingResults) {
             activeCalls = null;
         }
 
         string content;
-        if (kind == "tool_search_output")
-        {
+        if (kind == "tool_search_output") {
             ValidateClientExecution(item);
             List<string> found = AddTools(ReadArray(item, "tools"), offeredByClient: false);
             content = JsonSerializer.Serialize(found, ChatAdapter.Json);
-        }
-        else
-        {
+        } else {
             content = ReadText(item["output"]);
         }
         messages.Add(new JsonObject { ["role"] = "tool", ["tool_call_id"] = id, ["content"] = content });
     }
 
-    private List<string> AddTools(JsonArray groups, bool offeredByClient)
-    {
+    private List<string> AddTools(JsonArray groups, bool offeredByClient) {
         var selected = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (JsonNode? group in groups)
-        {
+        foreach (JsonNode? group in groups) {
             cancellation.ThrowIfCancellationRequested();
-            if (group is null)
-            {
+            if (group is null) {
                 throw InvalidRequest();
             }
             string kind = ReadString(group, "type");
-            if (offeredByClient && kind == "web_search")
-            {
+            if (offeredByClient && kind == "web_search") {
                 // Codex добавляет серверный поиск даже к приветствию, клиент не может исполнить его как функцию
-                if (webSearchUnavailable || !IsWebSearchDeclaration(group.AsObject()))
-                {
+                if (webSearchUnavailable || !IsWebSearchDeclaration(group.AsObject())) {
                     throw new RequestValidationException("web_search_unavailable");
                 }
                 webSearchUnavailable = true;
                 continue;
             }
-            if (kind != "namespace")
-            {
+            if (kind != "namespace") {
                 string? wireName = AddFunction(group, null, null, null);
                 AppendSelected(wireName, seen, selected);
                 continue;
@@ -389,8 +314,7 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
             string description = OptionalString(group, "description") ?? "";
             CheckTextBudget(scope, description);
             var localDefinitions = new Dictionary<string, LocalDefinition>(StringComparer.Ordinal);
-            foreach (JsonNode? member in ReadArray(group, "tools"))
-            {
+            foreach (JsonNode? member in ReadArray(group, "tools")) {
                 cancellation.ThrowIfCancellationRequested();
                 string? wireName = AddFunction(member ?? throw InvalidRequest(), scope, description, localDefinitions);
                 AppendSelected(wireName, seen, selected);
@@ -399,39 +323,32 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
         return selected;
     }
 
-    private static bool IsWebSearchDeclaration(JsonObject tool)
-    {
+    private static bool IsWebSearchDeclaration(JsonObject tool) {
         return tool.Count == 2 &&
                tool["external_web_access"] is JsonValue access &&
                access.TryGetValue<bool>(out _);
     }
 
-    private static void AppendSelected(string? wireName, HashSet<string> seen, List<string> selected)
-    {
-        if (wireName is not null && seen.Add(wireName))
-        {
+    private static void AppendSelected(string? wireName, HashSet<string> seen, List<string> selected) {
+        if (wireName is not null && seen.Add(wireName)) {
             selected.Add(wireName);
         }
     }
 
     private string? AddFunction(
-        JsonNode item, string? scope, string? groupDescription, Dictionary<string, LocalDefinition>? localDefinitions)
-    {
+        JsonNode item, string? scope, string? groupDescription, Dictionary<string, LocalDefinition>? localDefinitions) {
         string kind = ReadString(item, "type");
         bool search = kind == SearchName;
-        if (search && (scope is not null || ReadString(item, "execution") != "client"))
-        {
+        if (search && (scope is not null || ReadString(item, "execution") != "client")) {
             throw InvalidRequest();
         }
-        if (!search && kind != "function")
-        {
+        if (!search && kind != "function") {
             throw InvalidRequest();
         }
 
         string name = search ? SearchName : ReadNonemptyString(item, "name");
         string description = OptionalString(item, "description") ?? "";
-        JsonObject schema = item["parameters"]?.AsObject() ?? new JsonObject
-        {
+        JsonObject schema = item["parameters"]?.AsObject() ?? new JsonObject {
             ["type"] = "object",
             ["properties"] = new JsonObject()
         };
@@ -440,10 +357,8 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
         _ = item["defer_loading"]?.GetValue<bool>();
 
         // повтор внутри группы сверяем до добавления общего имени и описания
-        if (localDefinitions?.TryGetValue(name, out LocalDefinition? local) == true)
-        {
-            if (local.Description != description || !JsonNode.DeepEquals(local.Schema, schema))
-            {
+        if (localDefinitions?.TryGetValue(name, out LocalDefinition? local) == true) {
+            if (local.Description != description || !JsonNode.DeepEquals(local.Schema, schema)) {
                 throw InvalidRequest();
             }
             return null;
@@ -456,40 +371,32 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
         CheckIdentity(names, original, wireName);
         CheckIdentity(historicalNames, original, wireName);
         int descriptionBytes = Encoding.UTF8.GetByteCount(description);
-        if (groupDescription is not null)
-        {
+        if (groupDescription is not null) {
             descriptionBytes += Encoding.UTF8.GetByteCount(groupDescription) + 1;
         }
 
-        if (definitions.TryGetValue(wireName, out JsonObject? known))
-        {
+        if (definitions.TryGetValue(wireName, out JsonObject? known)) {
             JsonNode oldFunction = known["function"]!;
             string oldDescription = ReadString(oldFunction, "description");
             if (!SameDescription(oldDescription, groupDescription, description)
-                || !JsonNode.DeepEquals(oldFunction["parameters"], schema))
-            {
+                || !JsonNode.DeepEquals(oldFunction["parameters"], schema)) {
                 throw InvalidRequest();
             }
-        }
-        else
-        {
+        } else {
             // считаем ровно те байты, которые уйдут в исходящем массиве
             int separator = definitions.Count == 0 ? 0 : 1;
             long minimumTextBytes = (long)Encoding.UTF8.GetByteCount(wireName) + descriptionBytes;
-            if (minimumTextBytes > MaximumToolsBytes - toolsBytes - separator)
-            {
+            if (minimumTextBytes > MaximumToolsBytes - toolsBytes - separator) {
                 throw ToolsLimit();
             }
-            var function = new JsonObject
-            {
+            var function = new JsonObject {
                 ["name"] = wireName,
                 ["description"] = groupDescription is null ? description : groupDescription + "\n" + description,
                 ["parameters"] = schema.DeepClone()
             };
             var tool = new JsonObject { ["type"] = "function", ["function"] = function };
             toolBuffer.Reset(MaximumToolsBytes - toolsBytes - separator);
-            using (var writer = new Utf8JsonWriter(toolBuffer, new JsonWriterOptions { Encoder = ChatAdapter.Json.Encoder }))
-            {
+            using (var writer = new Utf8JsonWriter(toolBuffer, new JsonWriterOptions { Encoder = ChatAdapter.Json.Encoder })) {
                 tool.WriteTo(writer, ChatAdapter.Json);
                 writer.Flush();
             }
@@ -502,10 +409,8 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
         return wireName;
     }
 
-    private static bool SameDescription(string prior, string? group, string description)
-    {
-        if (group is null)
-        {
+    private static bool SameDescription(string prior, string? group, string description) {
+        if (group is null) {
             return prior == description;
         }
         return prior.Length == group.Length + 1 + description.Length
@@ -514,36 +419,28 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
             && prior.AsSpan(group.Length + 1).SequenceEqual(description);
     }
 
-    private static void CheckIdentity(Dictionary<string, ToolName> known, ToolName original, string wireName)
-    {
-        if (known.TryGetValue(wireName, out ToolName? prior) && prior != original)
-        {
+    private static void CheckIdentity(Dictionary<string, ToolName> known, ToolName original, string wireName) {
+        if (known.TryGetValue(wireName, out ToolName? prior) && prior != original) {
             throw InvalidRequest();
         }
     }
 
-    private static void ValidateName(ToolName name)
-    {
+    private static void ValidateName(ToolName name) {
         CheckTextBudget(name.Namespace, name.Name);
-        if (name.Namespace?.Length == 0 || (!name.Search && name.Namespace is null && name.Name == SearchName))
-        {
+        if (name.Namespace?.Length == 0 || (!name.Search && name.Namespace is null && name.Name == SearchName)) {
             throw InvalidRequest();
         }
     }
 
-    private static void CheckTextBudget(string? prefix, string text)
-    {
+    private static void CheckTextBudget(string? prefix, string text) {
         int prefixBytes = prefix is null ? 0 : Encoding.UTF8.GetByteCount(prefix);
-        if (prefixBytes + (long)Encoding.UTF8.GetByteCount(text) > MaximumToolsBytes)
-        {
+        if (prefixBytes + (long)Encoding.UTF8.GetByteCount(text) > MaximumToolsBytes) {
             throw ToolsLimit();
         }
     }
 
-    private static void ValidateClientExecution(JsonNode item)
-    {
-        if (OptionalString(item, "execution") is string execution && execution != "client")
-        {
+    private static void ValidateClientExecution(JsonNode item) {
+        if (OptionalString(item, "execution") is string execution && execution != "client") {
             throw InvalidRequest();
         }
     }
@@ -551,8 +448,7 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
     private static string ReadString(JsonNode item, string key) =>
         OptionalString(item, key) ?? throw InvalidRequest();
 
-    private static string ReadNonemptyString(JsonNode item, string key)
-    {
+    private static string ReadNonemptyString(JsonNode item, string key) {
         string value = ReadString(item, key);
         return string.IsNullOrWhiteSpace(value) ? throw InvalidRequest() : value;
     }
@@ -567,44 +463,36 @@ internal sealed class RequestAdapter(ChatAdapterOptions options, CancellationTok
 
     private sealed record LocalDefinition(string Description, JsonObject Schema);
 
-    private sealed class LimitedToolBuffer : IBufferWriter<byte>
-    {
+    private sealed class LimitedToolBuffer : IBufferWriter<byte> {
         private readonly ArrayBufferWriter<byte> buffer = new();
         private int limit;
         public int WrittenCount => buffer.WrittenCount;
 
-        public void Reset(int maximumBytes)
-        {
+        public void Reset(int maximumBytes) {
             limit = maximumBytes;
             buffer.ResetWrittenCount();
         }
 
-        public void Advance(int count)
-        {
-            if (count > limit - buffer.WrittenCount)
-            {
+        public void Advance(int count) {
+            if (count > limit - buffer.WrittenCount) {
                 throw ToolsLimit();
             }
             buffer.Advance(count);
         }
 
-        public Memory<byte> GetMemory(int sizeHint = 0)
-        {
+        public Memory<byte> GetMemory(int sizeHint = 0) {
             CheckReservation(sizeHint);
             return buffer.GetMemory(sizeHint);
         }
 
-        public Span<byte> GetSpan(int sizeHint = 0)
-        {
+        public Span<byte> GetSpan(int sizeHint = 0) {
             CheckReservation(sizeHint);
             return buffer.GetSpan(sizeHint);
         }
 
-        private void CheckReservation(int sizeHint)
-        {
+        private void CheckReservation(int sizeHint) {
             // сериализатор резервирует место с запасом на экранирование
-            if (sizeHint > 6 * MaximumToolsBytes + 4096 || limit <= buffer.WrittenCount)
-            {
+            if (sizeHint > 6 * MaximumToolsBytes + 4096 || limit <= buffer.WrittenCount) {
                 throw ToolsLimit();
             }
         }

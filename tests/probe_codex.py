@@ -867,6 +867,49 @@ def start_thread(app, env, alias=ALIAS, *, ephemeral=True):
     return run["thread"]["id"]
 
 
+def check_thresholds(app, env, server, stats, cases):
+    thresholds = []
+    for marker, total, expected in cases:
+        start = len(server.snapshot())
+        before = request_count(stats)
+        thread = start_thread(app, env)
+        usage, _, _ = app.turn(thread, f"AMI_CASE_{marker} synthetic.")
+        app.turn(thread, "AMI_CASE_SECOND synthetic next turn.")
+        rows = server.snapshot(start)
+        count = request_count(stats) - before
+        require((WINDOW, total) in usage, f"app_compact_usage_{total}")
+        require(
+            len(rows) == count == expected, f"app_compact_{total}_posts={len(rows)},provider={count}"
+        )
+        require(
+            all(row.completed and row.alias == ALIAS and row.effort_none for row in rows)
+            and not rows[0].second
+            and rows[-1].second,
+            f"app_compact_{total}_sequence",
+        )
+        if expected == 3:
+            require(
+                not rows[1].tool_count and rows[1].summary and not rows[1].second,
+                "app_compact_summary_shape",
+            )
+        thresholds.append({"tokens": total, "provider_requests": count})
+    return thresholds
+
+
+def auto_compaction(binary, base_url, stats):
+    target = Target.parse(base_url)
+    with (
+        tempfile.TemporaryDirectory(prefix="ami-auto-") as tmp,
+        relay(target, cli_token=False) as server,
+    ):
+        env = config(Path(tmp), server, ALIAS, local_mcp=False)
+        with app_server(program(binary), env) as app:
+            cases = [("AUTO_LOW", 899_999, 2), ("AUTO_HIGH", 900_000, 3)]
+            result = check_thresholds(app, env, server, stats, cases)
+        require(server.catalog_reads > 0, "auto_catalog_not_read")
+        return result
+
+
 def app_cases(binary, target, stats):
     with (
         tempfile.TemporaryDirectory(prefix="ami-codex-app-") as tmp,
@@ -901,31 +944,8 @@ def app_cases(binary, target, stats):
                 "tool_definitions": rows[0].tool_count,
                 "tool_bytes": rows[0].tool_bytes,
             }
-            thresholds = []
-            for marker, total, expected in [("LOW", 257_999, 2), ("HIGH", 258_000, 3)]:
-                start = len(server.snapshot())
-                before = request_count(stats)
-                thread = start_thread(app, env)
-                usage, _, _ = app.turn(thread, f"AMI_CASE_{marker} synthetic.")
-                app.turn(thread, "AMI_CASE_SECOND synthetic next turn.")
-                rows = server.snapshot(start)
-                count = request_count(stats) - before
-                require((WINDOW, total) in usage, f"app_compact_usage_{total}")
-                require(
-                    len(rows) == count == expected, f"app_compact_{total}_posts={len(rows)},provider={count}"
-                )
-                require(
-                    all(row.completed and row.alias == ALIAS and row.effort_none for row in rows)
-                    and not rows[0].second
-                    and rows[-1].second,
-                    f"app_compact_{total}_sequence",
-                )
-                if expected == 3:
-                    require(
-                        not rows[1].tool_count and rows[1].summary and not rows[1].second,
-                        "app_compact_summary_shape",
-                    )
-                thresholds.append({"tokens": total, "provider_requests": count})
+            cases = [("LOW", 257_999, 2), ("HIGH", 258_000, 3)]
+            thresholds = check_thresholds(app, env, server, stats, cases)
         require(server.catalog_reads > 0, "app_server_catalog_not_read")
         return {
             "default_first_turn": {"web_search": first[0].web_search, "answered": True},

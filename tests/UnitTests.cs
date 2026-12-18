@@ -8,13 +8,12 @@ using Ami.Protocol;
 
 namespace Ami.Tests;
 
-internal static class UnitTests
-{
+internal static class UnitTests {
     private static int passed;
 
-    public static async Task<int> Main()
-    {
+    public static async Task<int> Main() {
         CheckCatalog();
+        CheckCompactionMode();
         CheckAddresses();
         CheckCredentials();
         CheckUsage();
@@ -25,31 +24,57 @@ internal static class UnitTests
         return 0;
     }
 
-    private static void Require(bool condition, string title)
-    {
-        if (!condition)
-        {
+    private static void Require(bool condition, string title) {
+        if (!condition) {
             throw new InvalidOperationException(title);
         }
         passed++;
     }
 
-    private static void Reject<TException>(Action action, string title) where TException : Exception
-    {
-        try
-        {
+    private static void Reject<TException>(Action action, string title) where TException : Exception {
+        try {
             action();
-        }
-        catch (TException)
-        {
+        } catch (TException) {
             passed++;
             return;
         }
         throw new InvalidOperationException(title);
     }
 
-    private static void CheckCatalog()
-    {
+    private static void CheckCompactionMode() {
+        const string modeName = "AMI_COMPACTION_MODE";
+        const string limitName = "AMI_AUTO_COMPACT_TOKEN_LIMIT";
+        string? oldMode = Environment.GetEnvironmentVariable(modeName);
+        string? oldLimit = Environment.GetEnvironmentVariable(limitName);
+        try {
+            Environment.SetEnvironmentVariable(modeName, null);
+            Environment.SetEnvironmentVariable(limitName, null);
+            Require(GatewaySettings.ReadCompactionLimit() == 258000, "existing installations");
+            Environment.SetEnvironmentVariable(limitName, "200000");
+            Require(GatewaySettings.ReadCompactionLimit() == 200000, "legacy override");
+            Environment.SetEnvironmentVariable(modeName, "manual");
+            Require(GatewaySettings.ReadCompactionLimit() == 200000, "manual override");
+            Environment.SetEnvironmentVariable(modeName, "auto");
+            int? threshold = GatewaySettings.ReadCompactionLimit();
+            Require(threshold is null, "client chooses threshold");
+            byte[] catalog = ModelCatalog.Build(GatewaySettings.Load().Routes, threshold);
+            JsonObject model = JsonNode.Parse(catalog)!["models"]![0]!.AsObject();
+            Require(!model.ContainsKey("auto_compact_token_limit"), "omit automatic threshold");
+            Require((int)model["context_window"]! == 1000000 && (int)model["effective_context_window_percent"]! == 95, "auto window");
+            Environment.SetEnvironmentVariable(limitName, "900001");
+            Reject<InvalidDataException>(() => GatewaySettings.ReadCompactionLimit(), "rollback needs a valid number");
+            Environment.SetEnvironmentVariable(limitName, "258000");
+            foreach (string invalid in new[] { "", "Auto", "auto ", "disabled" }) {
+                Environment.SetEnvironmentVariable(modeName, invalid);
+                Reject<InvalidDataException>(() => GatewaySettings.ReadCompactionLimit(), "bad compaction mode");
+            }
+        } finally {
+            Environment.SetEnvironmentVariable(modeName, oldMode);
+            Environment.SetEnvironmentVariable(limitName, oldLimit);
+        }
+    }
+
+    private static void CheckCatalog() {
         GatewaySettings settings = GatewaySettings.Load();
         byte[] json = ModelCatalog.Build(settings.Routes, 258000);
         JsonNode catalog = JsonNode.Parse(json)!;
@@ -62,8 +87,7 @@ internal static class UnitTests
         Require((int)model["auto_compact_token_limit"]! == 258000 && (bool)model["supports_search_tool"]!, "catalog");
 
         const string variable = "AMI_TEST_NUMBER";
-        foreach (string value in new[] { "", "-1", "0", "900001", "+123", "0.1", " 5", "1e5" })
-        {
+        foreach (string value in new[] { "", "-1", "0", "900001", "+123", "0.1", " 5", "1e5" }) {
             Environment.SetEnvironmentVariable(variable, value);
             Reject<InvalidDataException>(() => GatewaySettings.NumberFromEnvironment(variable, 5, 1, 900000), "bad number");
         }
@@ -73,8 +97,7 @@ internal static class UnitTests
         Require(GatewaySettings.NumberFromEnvironment(variable, 5, 1, 900000) == 5, "default");
     }
 
-    private static void CheckAddresses()
-    {
+    private static void CheckAddresses() {
         var address = new LocalAddress(4080, new string('c', 32));
         string desktop = LocalCommands.GenerateProfile(address, true, false);
         string cli = LocalCommands.GenerateProfile(address, true, true);
@@ -82,19 +105,16 @@ internal static class UnitTests
         Require(desktop.Contains(address.BaseUrl + "/models") && address.BaseUrl.Contains("/giga-"), "legacy address");
         Require(!LocalCommands.GenerateProfile(address, false, false).Contains("model_provider ="), "preserve selection");
         Require(new LocalAddress(4080, new string('a', 48)).Prefix.StartsWith("/giga-"), "legacy 48");
-        foreach (string route in new[] { "", new string('f', 31), new string('0', 47), new string('A', 48), "ami-" + new string('0', 32) })
-        {
+        foreach (string route in new[] { "", new string('f', 31), new string('0', 47), new string('A', 48), "ami-" + new string('0', 32) }) {
             Reject<InvalidDataException>(() => new LocalAddress(4080, route), "damaged address");
         }
-        if (OperatingSystem.IsWindows())
-        {
+        if (OperatingSystem.IsWindows()) {
             throw new PlatformNotSupportedException();
         }
 
         DirectoryInfo directory = Directory.CreateTempSubdirectory("ami-test-");
         string file = Path.Combine(directory.FullName, "route");
-        try
-        {
+        try {
             Reject<InvalidDataException>(() => LocalAddress.Load(4080, false, file), "read does not initialize");
             Reject<InvalidDataException>(() => LocalAddress.ImportLegacy(4080, "invalid", file), "invalid import");
             string legacy = new string('a', 32);
@@ -116,27 +136,22 @@ internal static class UnitTests
             File.Delete(file);
             File.CreateSymbolicLink(file, "missing");
             Reject<InvalidDataException>(() => LocalAddress.Load(4080, true, file), "dangling link");
-        }
-        finally
-        {
+        } finally {
             directory.Delete(recursive: true);
         }
     }
 
-    private static void CheckCredentials()
-    {
+    private static void CheckCredentials() {
         const string field = "CLOUD_RU_API_KEY=";
         Require(CloudCredential.Parse(["# key", field + "'fixture'", "AMI_PORT=4080"]) == "fixture", "private value");
         Require(CloudCredential.Parse([field + "fixture", "GIGABRIDGE_PORT=4080"]) == "fixture", "old port");
         foreach (string[] lines in new string[][] { [], [field], [field + "a", field + "b"], [field + "a b"],
-                     [field + "a", "OTHER_KEY=b"], [field + "$FROM_ENV"], [field + "a\nb"], [field + "x", "bad"] })
-        {
+                     [field + "a", "OTHER_KEY=b"], [field + "$FROM_ENV"], [field + "a\nb"], [field + "x", "bad"] }) {
             Reject<InvalidDataException>(() => CloudCredential.Parse(lines), "bad credential");
         }
     }
 
-    private static void CheckUsage()
-    {
+    private static void CheckUsage() {
         var expected = new ClientUsage(27, 7, 3, 30);
         Require(TokenAccounting.Normalize(new(20, 7, 3, 23), CacheConvention.SeparateFromInputAndTotal) == expected, "separate");
         Require(TokenAccounting.Normalize(new(27, 7, 3, 30), CacheConvention.IncludedInInputAndTotal) == expected, "included");
@@ -145,18 +160,15 @@ internal static class UnitTests
         Require(below.Total == 257999, "below threshold");
         ClientUsage boundary = TokenAccounting.Normalize(new(257990, 7, 3, 257993), CacheConvention.SeparateFromInputAndTotal);
         Require(boundary.Total == 258000, "at threshold");
-        foreach (ProviderUsage raw in new ProviderUsage[] { new(-1, 0, 1, 0), new(2, 7, 3, 5), new(1, 1, 1, 3), new(1, 0, 1, 2, 2) })
-        {
+        foreach (ProviderUsage raw in new ProviderUsage[] { new(-1, 0, 1, 0), new(2, 7, 3, 5), new(1, 1, 1, 3), new(1, 0, 1, 2, 2) }) {
             Reject<InvalidDataException>(() => TokenAccounting.Normalize(raw, CacheConvention.IncludedInInputAndTotal), "usage");
         }
         Reject<OverflowException>(() => TokenAccounting.Normalize(new(long.MaxValue, 1, 0, long.MaxValue),
             CacheConvention.SeparateFromInputAndTotal), "overflow");
     }
 
-    private static void CheckProtocol()
-    {
-        foreach (string bad in new[] { "[]", "{", "null", """{"model":"x","model":"y"}""", """{"x":{"n":1,"n":2}}""" })
-        {
+    private static void CheckProtocol() {
+        foreach (string bad in new[] { "[]", "{", "null", """{"model":"x","model":"y"}""", """{"x":{"n":1,"n":2}}""" }) {
             Reject<RequestValidationException>(() => RequestBody.Parse(Encoding.UTF8.GetBytes(bad), default), "ambiguous data");
         }
         Reject<RequestValidationException>(() => RequestBody.Parse("""{"model":"\ud800"}"""u8, default), "invalid escape");
@@ -178,15 +190,13 @@ internal static class UnitTests
         Reject<RequestValidationException>(() => ChatAdapter.Prepare(request, route, default), "provider override");
     }
 
-    private static void CheckDesktopSearch()
-    {
+    private static void CheckDesktopSearch() {
         var route = new ChatAdapterOptions("test", "provider", CacheConvention.SeparateFromInputAndTotal);
         JsonObject request = RequestBody.Parse("""
             {"model":"test","input":"привет","tool_choice":"auto",
              "tools":[{"type":"web_search","external_web_access":true}]}
             """u8, default);
-        foreach (string summary in new[] { "none", "auto", "concise", "detailed" })
-        {
+        foreach (string summary in new[] { "none", "auto", "concise", "detailed" }) {
             request["reasoning"] = new JsonObject { ["effort"] = "none", ["summary"] = summary };
             PreparedChatRequest prepared = ChatAdapter.Prepare(request, route, default);
             var chat = JsonNode.Parse(prepared.Payload)!.AsObject();
@@ -207,17 +217,14 @@ internal static class UnitTests
         Reject<RequestValidationException>(() => ChatAdapter.Prepare(request, route, default), "unknown tool");
     }
 
-    private static async Task CheckRepliesAsync()
-    {
+    private static async Task CheckRepliesAsync() {
         // первый байт каждой границы приходит отдельно, включая BOM, русские буквы и CRLF
         string delta = """{"choices":[{"index":0,"delta":{"content":"ответ"}}]}""";
         string finish = """{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""";
-        foreach (CacheConvention convention in Enum.GetValues<CacheConvention>())
-        {
+        foreach (CacheConvention convention in Enum.GetValues<CacheConvention>()) {
             int input = convention == CacheConvention.IncludedInInputAndTotal ? 27 : 20;
             int total = convention == CacheConvention.SeparateFromInputAndTotal ? 23 : 30;
-            var usage = new JsonObject
-            {
+            var usage = new JsonObject {
                 ["prompt_tokens"] = input,
                 ["prompt_tokens_details"] = new JsonObject { ["cached_tokens"] = 7 },
                 ["completion_tokens"] = 3,
@@ -228,8 +235,7 @@ internal static class UnitTests
             string events = "\uFEFFdata: " + delta + "\r\rdata: " + finish + "\r\n\r\n" +
                 "data: " + counters + "\r\n\r\ndata: [DONE]\n\n";
             var route = new ChatAdapterOptions("test", "provider", convention);
-            foreach (bool stream in new[] { false, true })
-            {
+            foreach (bool stream in new[] { false, true }) {
                 var request = new JsonObject { ["model"] = "test", ["input"] = "text", ["stream"] = stream };
                 PreparedChatRequest prepared = ChatAdapter.Prepare(request, route, default);
                 using var upstream = new SingleByteStream(Encoding.UTF8.GetBytes(events));
@@ -240,15 +246,12 @@ internal static class UnitTests
 
                 string wire = Encoding.UTF8.GetString(result.ToArray());
                 JsonNode snapshot;
-                if (stream)
-                {
+                if (stream) {
                     string last = wire.Split("\n\n", StringSplitOptions.RemoveEmptyEntries).Last();
                     JsonNode terminal = JsonNode.Parse(last["data: ".Length..])!;
                     Require((string?)terminal["type"] == "response.completed", "SSE terminal");
                     snapshot = terminal["response"]!;
-                }
-                else
-                {
+                } else {
                     snapshot = JsonNode.Parse(wire)!;
                 }
                 Require((string?)snapshot["output"]![0]!["content"]![0]!["text"] == "ответ", "full text");
@@ -261,10 +264,8 @@ internal static class UnitTests
         }
     }
 
-    private sealed class SingleByteStream(byte[] bytes) : MemoryStream(bytes)
-    {
-        public override ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellation = default)
-        {
+    private sealed class SingleByteStream(byte[] bytes) : MemoryStream(bytes) {
+        public override ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellation = default) {
             return base.ReadAsync(destination[..1], cancellation);
         }
     }

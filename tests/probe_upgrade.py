@@ -138,6 +138,15 @@ def run(folder, length):
         settings.write_bytes(saved + b"AMI_AUTO_COMPACT_TOKEN_LIMIT=258000\n")
         update("check", expect=1)
         check(current() == original, "Конфликт порога повлиял на прежний контейнер")
+        settings.write_bytes(saved + b"AMI_COMPACTION_MODE=AUTO\n")
+        message = update("check", expect=1)
+        check(b"AMI_COMPACTION_MODE" in message and current() == original, "Неверный режим повлиял на прежний контейнер")
+        settings.write_bytes(saved + b"AMI_COMPACTION_MODE=auto\nAMI_AUTO_COMPACT_TOKEN_LIMIT=bad\n")
+        message = update("check", expect=1)
+        check(b"AMI_AUTO_COMPACT_TOKEN_LIMIT" in message and current() == original,
+              "Режим auto перестал проверять ручной порог для возврата")
+        if length == 32:
+            saved += b"AMI_COMPACTION_MODE=auto\n"
         settings.write_bytes(saved)
         update("check")
         check(current() == original, "Подготовка изменила работающую службу")
@@ -211,7 +220,8 @@ except UpdateError as error:
         check(compose("exec", "-T", "bridge", "gigabridge", "config", "--default") == previous, "Откат")
         check(settings.read_bytes() == saved and not Path(env["CODEX_HOME"]).exists(), "Затронуты настройки")
         print(
-            f"PASS: {length} символов, отказ до замены, обновление, повтор и откат, "
+            f"PASS: {length} символов, режим {'auto' if length == 32 else 'manual по умолчанию'}, "
+            f"отказ до замены, обновление, повтор и откат, "
             f"служба остановлена перед возвратом = {length == 32}, раздельные тома = {b'AMI_UID=' in saved}"
         )
     finally:

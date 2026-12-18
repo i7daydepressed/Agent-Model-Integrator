@@ -1,23 +1,20 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Ami.Configuration;
 
 namespace Ami.Codex;
 
-internal static class ModelCatalog
-{
-    public static byte[] Build(IReadOnlyList<RouteSettings> routes, int compactAt)
-    {
+internal static class ModelCatalog {
+    public static byte[] Build(IReadOnlyList<RouteSettings> routes, int? compactAt) {
         var models = new List<object>();
         var identifiers = new List<object>();
-        foreach (RouteSettings route in routes)
-        {
+        foreach (RouteSettings route in routes) {
             string instructions = $"You are {route.DisplayName}, a coding assistant in Codex. " +
                                   "Use tools only on the requested project. For a tool that is " +
                                   "not loaded, use tool_search with a short query first.";
 
             // поиск позволяет добавить описание только после выбора инструмента
-            models.Add(new
-            {
+            models.Add(new {
                 slug = route.Alias,
                 display_name = route.DisplayName,
                 description = $"Cloud.ru · {route.DisplayName} · Базовый",
@@ -40,6 +37,10 @@ internal static class ModelCatalog
             });
             identifiers.Add(new { id = route.Alias, @object = "model", owned_by = "cloudru" });
         }
-        return JsonSerializer.SerializeToUtf8Bytes(new { models, @object = "list", data = identifiers });
+        // без поля auto_compact_token_limit клиент применяет правила выбранной модели
+        var options = new JsonSerializerOptions {
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        };
+        return JsonSerializer.SerializeToUtf8Bytes(new { models, @object = "list", data = identifiers }, options);
     }
 }
