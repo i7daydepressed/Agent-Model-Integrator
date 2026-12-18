@@ -21,3 +21,11 @@ route
 *.jsonl
 compose.override.yaml
 compose.override.yml
+bin/
+obj/
+.vs/
+.idea/
+*.user
+*.suo
+*.toml.before-ami.*
+.ami-*

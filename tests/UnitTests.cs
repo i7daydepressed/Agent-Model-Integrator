@@ -1,0 +1,162 @@
+using System.Text;
+using System.Text.Json.Nodes;
+using Ami.Api;
+using Ami.Codex;
+using Ami.Configuration;
+using Ami.Protocol;
+
+namespace Ami.Tests;
+
+internal static class UnitTests
+{
+    private static int passed;
+
+    public static int Main()
+    {
+        CheckCatalog();
+        CheckAddresses();
+        CheckCredentials();
+        CheckUsage();
+        CheckProtocol();
+        Console.WriteLine($"PASS: {passed} проверок .NET");
+        return 0;
+    }
+
+    private static void Require(bool condition, string title)
+    {
+        if (!condition)
+        {
+            throw new InvalidOperationException(title);
+        }
+        passed++;
+    }
+
+    private static void Reject<TException>(Action action, string title) where TException : Exception
+    {
+        try
+        {
+            action();
+        }
+        catch (TException)
+        {
+            passed++;
+            return;
+        }
+        throw new InvalidOperationException(title);
+    }
+
+    private static void CheckCatalog()
+    {
+        GatewaySettings settings = GatewaySettings.Load();
+        byte[] json = ModelCatalog.Build(settings.Routes, 258000);
+        JsonNode catalog = JsonNode.Parse(json)!;
+        Require(catalog["models"]!.AsArray().Count == 1, "one model");
+        JsonNode model = catalog["models"]![0]!;
+        Require((string?)model["slug"] == "giga4-708b" && (string?)model["display_name"] == "GigaChat 4 708B", "alias");
+        Require(model["supported_reasoning_levels"]!.AsArray().Count == 1 &&
+                (string?)model["supported_reasoning_levels"]![0]!["effort"] == "none", "effort");
+        Require((int)model["context_window"]! == 1000000 && (int)model["effective_context_window_percent"]! == 95, "window");
+        Require((int)model["auto_compact_token_limit"]! == 258000 && (bool)model["supports_search_tool"]!, "catalog");
+
+        const string variable = "AMI_TEST_NUMBER";
+        foreach (string value in new[] { "", "-1", "0", "900001", "+123", "0.1", " 5", "1e5" })
+        {
+            Environment.SetEnvironmentVariable(variable, value);
+            Reject<InvalidDataException>(() => GatewaySettings.NumberFromEnvironment(variable, 5, 1, 900000), "bad number");
+        }
+        Environment.SetEnvironmentVariable(variable, "900000");
+        Require(GatewaySettings.NumberFromEnvironment(variable, 5, 1, 900000) == 900000, "maximum");
+        Environment.SetEnvironmentVariable(variable, null);
+        Require(GatewaySettings.NumberFromEnvironment(variable, 5, 1, 900000) == 5, "default");
+    }
+
+    private static void CheckAddresses()
+    {
+        var address = new LocalAddress(4080, new string('c', 32));
+        string desktop = LocalCommands.GenerateProfile(address, true, false);
+        string cli = LocalCommands.GenerateProfile(address, true, true);
+        Require(!desktop.Contains("bearer") && cli.Contains("ami-loopback"), "private CLI marker");
+        Require(desktop.Contains(address.BaseUrl + "/models") && address.BaseUrl.Contains("/giga-"), "legacy address");
+        Require(!LocalCommands.GenerateProfile(address, false, false).Contains("model_provider ="), "preserve selection");
+        Require(new LocalAddress(4080, new string('a', 48)).Prefix.StartsWith("/giga-"), "legacy 48");
+        foreach (string route in new[] { "", new string('f', 31), new string('0', 47), new string('A', 48), "ami-" + new string('0', 32) })
+        {
+            Reject<InvalidDataException>(() => new LocalAddress(4080, route), "damaged address");
+        }
+        if (OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException();
+        }
+
+        DirectoryInfo directory = Directory.CreateTempSubdirectory("ami-test-");
+        string file = Path.Combine(directory.FullName, "route");
+        try
+        {
+            Reject<InvalidDataException>(() => LocalAddress.Load(4080, false, file), "read does not initialize");
+            LocalAddress first = LocalAddress.Load(4080, true, file);
+            Require(first.Prefix.StartsWith("/ami-") && first.Prefix.Length == 56, "new address");
+            Require(first.BaseUrl == LocalAddress.Load(4080, true, file).BaseUrl, "restart");
+            Require(File.GetUnixFileMode(file) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "state mode");
+            File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.OtherRead);
+            Reject<InvalidDataException>(() => LocalAddress.Load(4080, true, file), "readable by others");
+            File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            File.WriteAllText(file, "broken");
+            Reject<InvalidDataException>(() => LocalAddress.Load(4080, true, file), "preserve broken file");
+            Require(File.ReadAllText(file) == "broken", "no replacement");
+            File.Delete(file);
+            File.CreateSymbolicLink(file, "missing");
+            Reject<InvalidDataException>(() => LocalAddress.Load(4080, true, file), "dangling link");
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static void CheckCredentials()
+    {
+        const string field = "CLOUD_RU_API_KEY=";
+        Require(CloudCredential.Parse(["# key", field + "'fixture'", "AMI_PORT=4080"]) == "fixture", "private value");
+        Require(CloudCredential.Parse([field + "fixture", "GIGABRIDGE_PORT=4080"]) == "fixture", "old port");
+        foreach (string[] lines in new string[][] { [], [field], [field + "a", field + "b"], [field + "a b"],
+                     [field + "a", "OTHER_KEY=b"], [field + "$FROM_ENV"], [field + "a\nb"], [field + "x", "bad"] })
+        {
+            Reject<InvalidDataException>(() => CloudCredential.Parse(lines), "bad credential");
+        }
+    }
+
+    private static void CheckUsage()
+    {
+        var expected = new ClientUsage(27, 7, 3, 30);
+        Require(TokenAccounting.Normalize(new(20, 7, 3, 23), CacheConvention.SeparateFromInputAndTotal) == expected, "separate");
+        Require(TokenAccounting.Normalize(new(27, 7, 3, 30), CacheConvention.IncludedInInputAndTotal) == expected, "included");
+        Require(TokenAccounting.Normalize(new(20, 7, 3, 30), CacheConvention.IncludedInTotalOnly) == expected, "total only");
+        ClientUsage below = TokenAccounting.Normalize(new(257996, 7, 3, 257999), CacheConvention.IncludedInInputAndTotal);
+        Require(below.Total == 257999, "below threshold");
+        ClientUsage boundary = TokenAccounting.Normalize(new(257990, 7, 3, 257993), CacheConvention.SeparateFromInputAndTotal);
+        Require(boundary.Total == 258000, "at threshold");
+        foreach (ProviderUsage raw in new ProviderUsage[] { new(-1, 0, 1, 0), new(2, 7, 3, 5), new(1, 1, 1, 3) })
+        {
+            Reject<InvalidDataException>(() => TokenAccounting.Normalize(raw, CacheConvention.IncludedInInputAndTotal), "usage");
+        }
+        Reject<OverflowException>(() => TokenAccounting.Normalize(new(long.MaxValue, 1, 0, long.MaxValue),
+            CacheConvention.SeparateFromInputAndTotal), "overflow");
+    }
+
+    private static void CheckProtocol()
+    {
+        foreach (string bad in new[] { "[]", "{", "null", """{"model":"x","model":"y"}""", """{"x":{"n":1,"n":2}}""" })
+        {
+            Reject<RequestValidationException>(() => RequestBody.Parse(Encoding.UTF8.GetBytes(bad), default), "ambiguous data");
+        }
+        var route = new ChatAdapterOptions("test", "provider", CacheConvention.SeparateFromInputAndTotal);
+        JsonObject request = RequestBody.Parse("""{"model":"test","input":"привет","stream":true}"""u8, default);
+        PreparedChatRequest payload = ChatAdapter.Prepare(request, route, default);
+        JsonNode outgoing = JsonNode.Parse(payload.Payload)!;
+        Require((string?)outgoing["model"] == "provider" && (bool)outgoing["stream"]!, "mapped model");
+        Require((string?)outgoing["messages"]![0]!["content"] == "привет", "input");
+        Require((bool)outgoing["stream_options"]!["include_usage"]!, "ask for usage");
+        request["api_key"] = "fixture";
+        Reject<RequestValidationException>(() => ChatAdapter.Prepare(request, route, default), "provider override");
+    }
+}
