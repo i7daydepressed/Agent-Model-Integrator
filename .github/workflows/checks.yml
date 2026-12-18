@@ -19,10 +19,12 @@ jobs:
           cd dist
           sha256sum --check AgentModelIntegrator.zip.sha256
       - name: Unit tests from the package
+        id: unit
         working-directory: dist/AgentModelIntegrator
         run: make test
       - name: Docker Compose and synthetic model
         working-directory: dist/AgentModelIntegrator
         run: make test-compose
       - name: Check migration and rollback using the original v0.0.1 image recipe
+        if: ${{ !cancelled() && steps.unit.outcome == 'success' }}
         run: make test-upgrade

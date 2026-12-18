@@ -73,10 +73,92 @@ class Sandbox:
             args, cwd=self.root, env=self.env, input=stdin, capture_output=True, timeout=timeout, check=False
         )
         if result.returncode:
-            # stderr может содержать поля команды или полный URL
+            # вывод команд может содержать поля запроса или полный URL
+            if args[:3] == ("docker", "compose", "up"):
+                self.report_startup(result.stderr)
             name = " ".join(map(str, args[:3]))
             raise RuntimeError(f"{name}: exit {result.returncode}")
         return result.stdout
+
+    def report_startup(self, stderr):
+        # передаем только распознанные причины и числовое состояние нашего тестового проекта
+        reasons = (
+            "unhealthy",
+            "exited",
+            "permission denied",
+            "read-only file system",
+            "mount",
+            "port is already",
+            "no matching manifest",
+            "failed to resolve",
+            "pull access denied",
+            "toomanyrequests",
+            "denied",
+            "failed to solve",
+            "failed to create",
+            "unsupported",
+            "invalid",
+            "no space left",
+            "not found",
+            "sysctl",
+            "network",
+            "failed to bind",
+            "timeout",
+            "connection refused",
+            "no such file",
+        )
+        markers = [reason for reason in reasons if reason.encode() in stderr.lower()]
+        print("Compose startup:", markers or ["unclassified"], flush=True)
+        options = dict(cwd=self.root, env=self.env, capture_output=True, timeout=15)
+        try:
+            result = subprocess.run(
+                ["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + self.project],
+                **options,
+            )
+            for identifier in result.stdout.decode().splitlines():
+                if not re.fullmatch(r"[a-f0-9]{12,64}", identifier):
+                    continue
+                (item,) = json.loads(subprocess.run(["docker", "inspect", identifier], **options).stdout)
+                service = item["Config"]["Labels"]["com.docker.compose.service"]
+                if service not in ("bridge", "client", "cloud"):
+                    continue
+                state = item["State"]
+                log = subprocess.run(["docker", "logs", "--tail", "20", identifier], **options)
+                output = log.stdout + log.stderr
+                flags = (
+                    b"PermissionError",
+                    b"FileNotFoundError",
+                    b"ModuleNotFoundError",
+                    b"ImportError",
+                    b"Traceback",
+                    b"AMI:",
+                    b"UnauthorizedAccessException",
+                    b"not found",
+                    b"denied",
+                    b"No such file",
+                    b"failed",
+                    b"invalid",
+                    b"unhandled",
+                    b"read-only",
+                    b"Unicode",
+                )
+                hints = [word.decode() for word in flags if word.lower() in output.lower()]
+                print(
+                    service,
+                    "active",
+                    bool(state["Running"]),
+                    "exit",
+                    int(state["ExitCode"]),
+                    "oom",
+                    bool(state["OOMKilled"]),
+                    "health failures",
+                    int(state.get("Health", {}).get("FailingStreak", 0)),
+                    "hints",
+                    hints,
+                    flush=True,
+                )
+        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+            print("Не удалось получить состояние тестовых контейнеров.", flush=True)
 
     def compose(self, *args, timeout=120):
         return self.command("docker", "compose", *args, timeout=timeout)
