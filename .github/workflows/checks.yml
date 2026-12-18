@@ -1,4 +1,4 @@
-name: GigaBridge checks
+name: Agent Model Integrator checks
 on: [push, pull_request]
 
 permissions:
@@ -16,10 +16,10 @@ jobs:
         run: |
           make package
           cd dist
-          sha256sum --check GigaBridge.zip.sha256
+          sha256sum --check AgentModelIntegrator.zip.sha256
       - name: Unit tests from the package
-        working-directory: dist/GigaBridge
+        working-directory: dist/AgentModelIntegrator
         run: make test
       - name: Docker Compose and synthetic model
-        working-directory: dist/GigaBridge
+        working-directory: dist/AgentModelIntegrator
         run: make test-compose

@@ -8,14 +8,15 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_NAME = "AgentModelIntegrator"
 FILES = (
     ".dockerignore", ".env.example", ".gitattributes", ".gitignore",
-    ".github/workflows/checks.yml", "Dockerfile", "Makefile", "README.md",
+    ".github/workflows/checks.yml", "AGENTS.md", "Dockerfile", "Makefile", "README.md",
     "initial_to_v0.0.1_migration.md",
     "compose.yaml", "connect-codex.sh",
     "container_runtime.py", "gigabridge.py", "litellm.yaml", "response_usage.py", "smoke.py",
     "upstream_audit/sitecustomize.py", "upstream_audit/stream_shape.py",
-    "docs/development.md", "tools/package.py",
+    "HOW_IT_WORKS.md", "tools/package.py",
     "tests/fixture_cloud.py", "tests/probe_compose.py", "tests/probe_codex_picker.py",
     "tests/probe_codex_search.py", "tests/test_container_runtime.py", "tests/test_context.py",
     "tests/test_diagnostics.py", "tests/test_distribution.py", "tests/test_gigabridge.py",
@@ -52,9 +53,9 @@ def sources(root):
 
 def export(destination):
     files = sources(ROOT)
-    tree = destination / "GigaBridge"
-    archive = destination / "GigaBridge.zip"
-    checksum = destination / "GigaBridge.zip.sha256"
+    tree = destination / PACKAGE_NAME
+    archive = destination / f"{PACKAGE_NAME}.zip"
+    checksum = destination / f"{PACKAGE_NAME}.zip.sha256"
     if any(p.exists() or p.is_symlink() for p in (tree, archive, checksum)):
         raise FileExistsError("Choose a new output directory or move the previous export")
     tree.mkdir(parents=True)
@@ -63,13 +64,13 @@ def export(destination):
             path = tree / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-            info = zipfile.ZipInfo("GigaBridge/" + name, date_time=(1980, 1, 1, 0, 0, 0))
+            info = zipfile.ZipInfo(f"{PACKAGE_NAME}/{name}", date_time=(1980, 1, 1, 0, 0, 0))
             info.create_system = 3
             info.external_attr = (stat.S_IFREG | 0o644) << 16
             out.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
     with zipfile.ZipFile(archive) as check:
         if (len(check.infolist()) != len(files) or check.testzip()
-                or any(check.read("GigaBridge/" + name) != (tree / name).read_bytes()
+                or any(check.read(f"{PACKAGE_NAME}/{name}") != (tree / name).read_bytes()
                        for name in files)):
             raise RuntimeError("Directory and ZIP differ")
     digest = f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}"

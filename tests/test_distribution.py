@@ -18,16 +18,20 @@ class DistributionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             destination = Path(tmp)
             export(destination)
-            archive = destination / "GigaBridge.zip"
+            archive = destination / "AgentModelIntegrator.zip"
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-            self.assertEqual((destination / "GigaBridge.zip.sha256").read_text(),
-                             f"{digest}  GigaBridge.zip\n")
+            self.assertEqual((destination / "AgentModelIntegrator.zip.sha256").read_text(),
+                             f"{digest}  AgentModelIntegrator.zip\n")
             with zipfile.ZipFile(archive) as bundle:
-                for name in ("initial_to_v0.0.1_migration.md", "Makefile", ".env.example"):
-                    self.assertEqual(bundle.read("GigaBridge/" + name), (ROOT / name).read_bytes())
-                self.assertNotIn("GigaBridge/.env", bundle.namelist())
-                self.assertFalse(any(p.startswith(("GigaBridge/.git/", "GigaBridge/docs/codex/"))
-                                     for p in bundle.namelist()))
+                self.assertTrue(all(name.startswith("AgentModelIntegrator/") for name in bundle.namelist()))
+                paths = {name.removeprefix("AgentModelIntegrator/") for name in bundle.namelist()}
+                for name in ("AGENTS.md", "HOW_IT_WORKS.md", "initial_to_v0.0.1_migration.md",
+                             "Makefile", ".env.example"):
+                    self.assertEqual(bundle.read("AgentModelIntegrator/" + name), (ROOT / name).read_bytes())
+                self.assertNotIn(".env", paths)
+                self.assertFalse(any(p.startswith((".git/", "docs/", "RELEASE-")) for p in paths))
+                ignore_rules = bundle.read("AgentModelIntegrator/.gitignore").decode().splitlines()
+                self.assertIn("docs/", ignore_rules)
             with self.assertRaises(FileExistsError):
                 export(destination)
 
@@ -35,7 +39,7 @@ class DistributionTests(unittest.TestCase):
 @unittest.skipUnless(os.name == "posix" and shutil.which("make"), "Requires Make and a POSIX shell")
 class MakeTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(prefix="GigaBridge make ")
+        folder = tempfile.TemporaryDirectory(prefix="AgentModelIntegrator make ")
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         for name in ("Makefile", ".env.example"):

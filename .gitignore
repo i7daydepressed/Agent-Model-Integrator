@@ -10,6 +10,7 @@ dist/
 *.pem
 *.key
 .codex/
+docs/
 .pytest_cache/
 config.toml
 *.config.toml
