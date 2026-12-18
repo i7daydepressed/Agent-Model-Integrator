@@ -46,6 +46,26 @@ def run(folder, length):
     def execute(*args, expect=0, timeout=150):
         result = subprocess.run(args, cwd=folder, env=env, capture_output=True, timeout=timeout)
         if expect is not None:
+            if result.returncode != expect and args[2:3] == ("tools/upgrade.py",):
+                # для диагностики достаточно этапа и причины без аргументов Docker и содержимого файлов
+                hints = (
+                    "Сборка и проверка",
+                    "docker run",
+                    "docker build",
+                    "docker compose",
+                    "Кандидат остановлен",
+                    "не ответил вовремя",
+                    "права",
+                    "контейнер",
+                    "том",
+                    "файл",
+                    "Нужны штатный образ",
+                    "другой установке",
+                    "неизвестная версия",
+                    "приватный адрес",
+                )
+                diagnostic = (result.stdout + result.stderr).decode(errors="replace").casefold()
+                print("Upgrade:", [word for word in hints if word.casefold() in diagnostic], flush=True)
             check(
                 result.returncode == expect, f"Ошибка проверки {args[0]} {args[1]}, код {result.returncode}"
             )

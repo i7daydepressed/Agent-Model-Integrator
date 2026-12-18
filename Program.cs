@@ -10,16 +10,18 @@ internal static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        string stage = "port";
         try
         {
             if (OperatingSystem.IsLinux() && Environment.IsPrivilegedProcess)
             {
-                Console.Error.WriteLine("AMI: запустите службу от непривилегированного пользователя.");
+                Console.Error.WriteLine("AMI: [user] запустите службу от непривилегированного пользователя.");
                 return 1;
             }
 
             bool serve = args is [] or ["serve"];
             int port = GatewaySettings.Port;
+            stage = "address";
             if (args is ["import-route"])
             {
                 // при разных владельцах файлов переносим только значение старого адреса из закрытого канала
@@ -31,22 +33,38 @@ internal static class Program
             if (!serve)
             {
                 LocalAddress existing = LocalAddress.Load(port, allowCreation: false);
+                stage = "command";
                 return await LocalCommands.RunAsync(existing, args);
             }
 
+            stage = "settings";
             GatewaySettings settings = GatewaySettings.Load();
             int compactAt = GatewaySettings.CompactAt;
+
+            stage = "credential";
             string key = CloudCredential.Load();
+            stage = "address";
             LocalAddress address = LocalAddress.Load(port, allowCreation: true);
+
+            stage = "catalog";
             byte[] catalog = ModelCatalog.Build(settings.Routes, compactAt);
+            stage = "server";
             using var gateway = new Gateway(settings, key);
             await RunServerAsync(address, catalog, gateway);
             return 0;
         }
-        catch (Exception)
+        catch (Exception error)
         {
-            // исключения парсера и транспорта могут содержать ключ или приватный путь
-            Console.Error.WriteLine("AMI: проверьте .env, права на файл и том, настройки маршрута и доступность порта.");
+            // сообщаем только фиксированные коды, текст исключения может содержать ключ или приватный путь
+            string reason = error switch
+            {
+                UnauthorizedAccessException => "permission",
+                FileNotFoundException or DirectoryNotFoundException => "missing",
+                InvalidDataException or System.Text.Json.JsonException => "format",
+                IOException => "io",
+                _ => "failure"
+            };
+            Console.Error.WriteLine($"AMI: [{stage}] [{reason}] проверьте .env, том адреса, настройки и порт.");
             return 1;
         }
     }
