@@ -208,6 +208,17 @@ class ProbeTests(unittest.TestCase):
             self.assertNotIn("X-Fixture-Diagnostic", headers)
             self.assertEqual(json.loads(body)["error"]["code"], "inline_tools_limit")
 
+    def test_cli_profile_does_not_need_desktop(self):
+        with fixture() as (_, target), relay(target) as server, tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            config(home, server, ALIAS, local_mcp=False, cli_only=True)
+            common = tomllib.loads((home / "config.toml").read_text())
+            profile = tomllib.loads((home / "ami.config.toml").read_text())
+            self.assertNotIn("model_providers", common)
+            table = profile["model_providers"]["gigachat-4-708b"]
+            self.assertEqual(table["model_catalog_url"], table["base_url"] + "/models")
+            self.assertEqual(table["experimental_bearer_token"], server.token)
+
     def test_generated_config_and_stdio_mcp(self):
         with (
             fixture() as (provider, target),

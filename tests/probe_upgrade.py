@@ -52,10 +52,11 @@ def run(folder, length):
         return result.stdout + result.stderr
 
     def compose(*args):
-        return execute("docker", "compose", "-p", project, *args)
+        timeout = 600 if args[0] == "build" else 150
+        return execute("docker", "compose", "-p", project, *args, timeout=timeout)
 
     def update(*args, expect=0):
-        output = execute(sys.executable, "-B", "tools/upgrade.py", *args, expect=expect)
+        output = execute(sys.executable, "-B", "tools/upgrade.py", *args, expect=expect, timeout=720)
         check(secret.encode() not in output and b"/giga-" not in output, "Диагностика обновления")
         return output
 

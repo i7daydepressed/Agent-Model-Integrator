@@ -442,14 +442,25 @@ class Sandbox:
     env: dict
 
 
-def config(home, server, alias, *, local_mcp):
+def config(home, server, alias, *, local_mcp, cli_only=False):
     base, proxy = server.urls
     cwd = home / "empty"
     cwd.mkdir()
-    config_text = f"""
+    selection = f"""
 model_provider = "{PROVIDER}"
 model = "{alias}"
 model_reasoning_effort = "none"
+"""
+    provider = f"""
+[model_providers.{PROVIDER}]
+name = "{MODEL_NAME}"
+base_url = "{base}"
+model_catalog_url = "{base}/models"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+"""
+    preferences = """
 web_search = "disabled"
 approval_policy = "never"
 sandbox_mode = "read-only"
@@ -461,19 +472,13 @@ enabled = false
 [feedback]
 enabled = false
 
-[model_providers.{PROVIDER}]
-name = "Local Fixture"
-base_url = "{base}"
-model_catalog_url = "{base}/models"
-wire_api = "responses"
-request_max_retries = 0
-stream_max_retries = 0
-
 [features]
 apps = false
 memories = false
 plugins = false
 """
+    # в отдельном профиле CLI должна работать и установка без провайдера в основном файле
+    config_text = preferences if cli_only else selection + preferences + provider
     if local_mcp:
         mcp_script = home / "mock_mcp.py"
         shutil.copyfile(Path(__file__).resolve(), mcp_script)
@@ -486,14 +491,7 @@ default_tools_approval_mode = "approve"
 """
     (home / "config.toml").write_text(config_text, encoding="utf-8")
     if server.token is not None:
-        cli_profile = f"""
-model_provider = "{PROVIDER}"
-model = "{alias}"
-model_reasoning_effort = "none"
-
-[model_providers.{PROVIDER}]
-experimental_bearer_token = "{server.token}"
-"""
+        cli_profile = selection + provider + f'experimental_bearer_token = "{server.token}"\n'
         (home / "ami.config.toml").write_text(cli_profile, encoding="utf-8")
     temp = home / "tmp"
     temp.mkdir()
@@ -603,7 +601,7 @@ def cli_case(binary, target, stats, *, missing):
         tempfile.TemporaryDirectory(prefix="ami-codex-cli-") as tmp,
         relay(target, missing_catalog=missing, stats=None if missing else stats) as server,
     ):
-        env = config(Path(tmp), server, ALIAS, local_mcp=True)
+        env = config(Path(tmp), server, ALIAS, local_mcp=True, cli_only=not missing)
         version_result = run_cli(binary, env, operation="version")
         version_match = re.fullmatch(
             r"codex(?:-cli)? ([0-9][a-zA-Z0-9.+-]{0,63})", version_result.stdout.strip()

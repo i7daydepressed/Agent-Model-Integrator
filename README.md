@@ -1,35 +1,24 @@
 # Agent Model Integrator
 
-Agent Model Integrator (AMI) подключает **GigaChat 4 708B** из Cloud.ru к Codex Desktop и CLI. В экспериментальной версии **v0.0.1** доступна одна текстовая модель. Шлюз и LiteLLM работают в одном контейнере.
+**AMI** подключает Codex к **GigaChat 4 708B** через Cloud.ru. Локальная служба на C# принимает запросы Responses, переводит их в Chat Completions и возвращает текст или вызовы инструментов. В экспериментальной **v0.1.0** доступна одна текстовая модель.
 
-> **Только для локальных экспериментов на доверенном компьютере.** В зависимостях есть [известные проблемы безопасности](HOW_IT_WORKS.md#security). Не открывайте порт для сети и не передавайте экспорт контейнера другим людям. В архив `docker export` может попасть ключ Cloud.ru.
+> Обновляете работающую **v0.0.1**? Сначала выполните [проверку и перенос](HOW_IT_WORKS.md#upgrade). Для новой установки следуйте инструкции ниже.
 
 ## Быстрый старт
 
-Нужны Codex, Docker Compose и [ключ Cloud.ru Foundation Models](https://cloud.ru/docs/foundation-models/ug/topics/guides__api-keys-create) с доступом к `GigaChat/GigaChat-4-708B-A41`. Распакуйте архив вне облачной синхронизации и откройте терминал в папке с [compose.yaml](compose.yaml).
+Понадобятся Docker с Compose, Codex и [ключ Cloud.ru Foundation Models](https://cloud.ru/docs/foundation-models/ug/topics/guides__api-keys-create) с доступом к `GigaChat/GigaChat-4-708B-A41`. Откройте каталог проекта вне облачной синхронизации. Вариант с Make рассчитан на macOS и Linux с Python 3.11+. Есть [ручная настройка](HOW_IT_WORKS.md#manual) без Python.
 
-**1. Добавьте ключ.** Если `.env` ещё нет, создайте его из [.env.example](.env.example). На macOS и Linux создать файл можно командой `make init`. Проверьте, что он доступен только вам (`chmod 600 .env` на macOS и Linux). Впишите ключ после `CLOUD_RU_API_KEY=` и сохраните файл.
+1. Выполните `make init`. Откройте созданный `.env` и вставьте ключ после `CLOUD_RU_API_KEY=` одной строкой.
+2. Запустите `docker compose up -d --wait`. Команда `make health` проверяет готовность без обращения в облако.
+3. Подключите клиент один раз.
 
-**2. Запустите шлюз.**
+| Клиент | Команды |
+| --- | --- |
+| Codex Desktop | `make desktop`. В новом чате выберите **GigaChat 4 708B**. |
+| Codex CLI | `make cli`, затем `codex --profile ami`. |
 
-```sh
-docker compose up -d --wait
-```
+В новом профиле выбран уровень `none`. Если каталог не обновился, завершите текущие задачи и перезапустите Codex при работающем AMI.
 
-**3. Один раз подключите Codex.** Скрипт [сохраняет копию настроек](HOW_IT_WORKS.md#setup) перед дополнением существующего файла.
+**Первый запрос** — «Ответь только числом. Сколько будет 17 + 26?» Ожидаемый ответ — `43`. Выбранный клиент может передавать в Cloud.ru историю, фрагменты файлов и результаты инструментов. Запросы расходуют квоту. Храните ключ и локальный адрес в секрете.
 
-| Клиент | Что выполнить |
-|---|---|
-| Desktop на macOS или Linux | `sh connect-codex.sh` |
-| CLI на macOS или Linux | `sh connect-codex.sh cli`, затем `codex --profile gigabridge` |
-| Windows | [Подключение вручную](HOW_IT_WORKS.md#manual) |
-
-## Первый запрос
-
-При выборе GigaChat Codex может [передать в Cloud.ru](HOW_IT_WORKS.md#privacy) переписку, фрагменты файлов и результаты инструментов. Запросы могут расходовать квоту. Храните ключ и приватный адрес шлюза в секрете.
-
-В **новом чате** выберите **GigaChat 4 708B** с режимом **«Ничего»** (`none`). Попросите ответить одним числом на `17 + 26`. Ожидаемый ответ — `43`.
-
-Если модель не появилась, завершите активные задачи и перезапустите Codex при работающем шлюзе. В старых чатах с вызовами инструментов возможна ошибка HTTP 422.
-
-[Как работает шлюз](HOW_IT_WORKS.md) · [Команды Make и Docker](HOW_IT_WORKS.md#commands) · [Решение проблем](HOW_IT_WORKS.md#troubleshooting) · [Переход к v0.0.1](initial_to_v0.0.1_migration.md)
+[Как работает AMI](HOW_IT_WORKS.md) · [Безопасность](HOW_IT_WORKS.md#security) · [Команды](HOW_IT_WORKS.md#commands) · [Решение проблем](HOW_IT_WORKS.md#troubleshooting) · [Переход к v0.1.0](AMI_v0.0.1_to_v0.1.0_migration.md)

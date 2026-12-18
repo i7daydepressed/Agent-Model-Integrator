@@ -12,6 +12,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Check source package
         run: |
           make package
@@ -23,3 +24,5 @@ jobs:
       - name: Docker Compose and synthetic model
         working-directory: dist/AgentModelIntegrator
         run: make test-compose
+      - name: Check migration and rollback using the original v0.0.1 image recipe
+        run: make test-upgrade
