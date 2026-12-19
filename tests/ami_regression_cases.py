@@ -11,8 +11,13 @@ PRIVATE_ARGUMENT = "ami-fixture-argument-006"
 PARTIAL = "первый фрагмент"
 EXTERNAL_ID = "fco_01234567-89ab-4def-8123-456789abcdef"
 SOURCE_ID = "11111111-2222-4333-8444-555555555555"
-NOTE_TEXT = '  Заметка "Образец".\r\nСравниваем 3 < 4 && 4 > 1.  '
+NOTE_MARKER = "AMI-NOTE-27"
+NOTE_TEXT = f'  Заметка "Образец" {NOTE_MARKER}.\r\nСравниваем 3 < 4 && 4 > 1.  '
 
+PRIVATE_MARKERS = (
+    DIAGNOSTIC, HEADER_MARK, PRIVATE_ARGUMENT, EXTERNAL_ID, SOURCE_ID, NOTE_MARKER,
+    "ami-internal-synthetic-diagnostic", "Образец", "Сравниваем 3", "codex_delegation",
+)
 TERMINALS = {"response.completed", "response.incomplete", "response.failed", "error", "response.error"}
 
 
@@ -359,7 +364,7 @@ def _events(text):
 def _no_call(value):
     # проверяем также команды внутри response.failed.response.output
     if isinstance(value, str):
-        for marker in (DIAGNOSTIC, HEADER_MARK, PRIVATE_ARGUMENT, EXTERNAL_ID, SOURCE_ID, "ami-internal-synthetic-diagnostic"):
+        for marker in PRIVATE_MARKERS:
             _check(marker not in value, "decoded_marker")
     elif isinstance(value, list):
         for item in value:
@@ -373,16 +378,18 @@ def _no_call(value):
 
 
 def _verify(status, headers, text, expectation, streaming):
-    for marker in (DIAGNOSTIC, HEADER_MARK, PRIVATE_ARGUMENT, EXTERNAL_ID, SOURCE_ID, "ami-internal-synthetic-diagnostic"):
+    for marker in PRIVATE_MARKERS:
         _check(marker not in text and marker not in str(headers), "fixture_marker")
     kind = headers.get_content_type()
     if expectation in {"invalid", "limit", "401", "403", "failed_json"}:
-        accepted = {"invalid": {400, 422}, "limit": {400}, "401": {401}, "403": {403}, "failed_json": {502}}
-        _check(status in accepted[expectation], "error_status")
+        accepted = {"invalid": 400, "limit": 400, "401": 401, "403": 403, "failed_json": 502}
+        _check(status == accepted[expectation], "error_status")
         _check(kind == "application/json", "error_content_type")
         doc = json.loads(text)
         _no_call(doc)
         _check(bool(doc["error"]["message"]), "empty_error")
+        if expectation == "invalid":
+            _check(doc["error"]["code"] == "invalid_request", "invalid_code")
         if expectation == "limit":
             _check(doc["error"]["code"] == "inline_tools_limit", "limit_code")
         return

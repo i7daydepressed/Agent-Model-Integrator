@@ -1,6 +1,7 @@
 """Local tests for the relay and fixture subprocess. Never launches Codex."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from email.message import Message
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -10,6 +11,10 @@ import tempfile
 import threading
 import tomllib
 import unittest
+from unittest.mock import Mock, patch
+
+import ami_regression_cases as cases
+import fixture_cloud
 
 from probe_codex import (
     ALIAS,
@@ -17,10 +22,14 @@ from probe_codex import (
     MCP_COUNT,
     ProbeFailure,
     TARGET_TOOL,
+    WINDOW,
+    RpcRejected,
     Target,
     catalog,
     config,
+    external_message_thread,
     relay,
+    saved_thread,
     route_snapshot,
     wire,
 )
@@ -285,6 +294,42 @@ class ProbeTests(unittest.TestCase):
             self.assertEqual(send(server, "POST", server.prefix + "/responses", body, **headers)[0], 200)
             self.assertIsNone(provider.received[0]["auth"])
 
+    def test_cli_server_uses_a_marker_only_inside_the_relay(self):
+        with (
+            fixture() as (provider, target),
+            relay(target) as server,
+            tempfile.TemporaryDirectory(prefix="ami-cli-server-") as temp,
+        ):
+            home = Path(temp)
+            config(home, server, ALIAS, local_mcp=True, cli_server=True)
+            conf = tomllib.loads((home / "config.toml").read_text())
+            marker = conf["model_providers"]["gigachat-4-708b"]["experimental_bearer_token"]
+            self.assertTrue(marker and marker == server.token)
+            self.assertFalse((home / "ami.config.toml").exists())
+            body = wire({"model": ALIAS, "stream": True})
+            headers = {"Content-Type": "application/json"}
+            self.assertEqual(send(server, "POST", "/v1/responses", body, **headers)[0], 403)
+            headers["Authorization"] = "Bearer " + marker
+            self.assertEqual(send(server, "POST", "/v1/responses", body, **headers)[0], 200)
+            self.assertIsNone(provider.received[0]["auth"])
+
+    def test_required_rpc_cannot_return_a_passing_result_when_missing(self):
+        target = Target.parse("http://127.0.0.1:32100" + PREFIX)
+        counters = {"requests": 0, "finished": 0, "disconnected": 0, "last": {}}
+        for method, check in (("thread/inject_items", external_message_thread), ("thread/resume", saved_thread)):
+            app = Mock()
+            app.turn.return_value = ([(WINDOW, 23)], ["43"], [])
+            app.call.side_effect = RpcRejected(method, -32601)
+            with (
+                self.subTest(method=method),
+                patch("probe_codex.app_server", return_value=nullcontext(app)),
+                patch("probe_codex.app_catalog"),
+                patch("probe_codex.start_thread", return_value="fixture"),
+                self.assertRaisesRegex(RpcRejected, f"rpc_{method}_code=-32601"),
+            ):
+                check("fixture", target, lambda: counters)
+            self.assertEqual(app.call.call_args.args[0], method)
+
     def test_route_count_uses_aliases_from_fixture(self):
         self.assertEqual(
             route_snapshot(lambda: {"routes": {ALIAS: 6, "fixture-a": 4, "fixture-b": 1}}),
@@ -292,6 +337,85 @@ class ProbeTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ProbeFailure, "^subagents_route_stats_shape$"):
             route_snapshot(lambda: {"routes": {"fixture-a": "4", "fixture-b": 1}})
+
+
+class IncomingMessageTests(unittest.TestCase):
+    def setUp(self):
+        self.before = {"role": "user", "content": "AMI_CASE_TEXT before."}
+        self.reply = {"role": "assistant", "content": "43"}
+        self.quote = {"role": "assistant", "content": "Цитата из другого чата.\n" + json.dumps(cases.NOTE_TEXT)}
+        self.first = {"role": "user", "content": "AMI_CASE_NOTE first"}
+
+    def test_fixture_checks_the_quote_on_every_turn(self):
+        history = [self.before, self.reply, self.quote, self.first]
+        for step in ("first", "second", "resumed"):
+            if step != "first":
+                history.append({"role": "user", "content": "AMI_CASE_NOTE " + step})
+            parts, finish = fixture_cloud.answer(history, [], "NOTE")
+            self.assertEqual((parts[0]["content"], finish), ("QUOTE_OK_" + step, "stop"))
+            history.append(parts[0])
+
+    def test_fixture_refuses_missing_changed_reordered_or_repeated_quote(self):
+        quote = self.quote
+        for label, middle in {
+            "missing": [],
+            "duplicate": [quote, quote],
+            "raw_user_copy": [quote, {"role": "user", "content": cases.NOTE_TEXT}],
+            "raw_assistant_copy": [quote, {"role": "assistant", "content": cases.NOTE_TEXT}],
+            "receipt": [quote, {"role": "user", "content": "Служебная отметка AMI. Получено."}],
+            "before_answer": [quote, self.reply],
+            "role": [dict(quote, role="user")],
+            "extra_field": [dict(quote, create_time=1.25)],
+            "system_role": [dict(quote, role="system")],
+            "changed": [dict(quote, content="Цитата из другого чата.\n" + json.dumps("другая запись"))],
+            "damaged": [dict(quote, content=quote["content"][:-1])],
+            "metadata": [quote, {"role": "user", "content": cases.SOURCE_ID}],
+        }.items():
+            with self.subTest(label=label):
+                start = [self.before] if label == "before_answer" else [self.before, self.reply]
+                parts, _ = fixture_cloud.answer(start + middle + [self.first], [], "NOTE")
+                self.assertFalse(parts[0]["content"].startswith("QUOTE_OK"))
+
+    def test_note_may_trigger_a_summary_after_a_below_limit_reply(self):
+        summary = {"role": "user", "content": "Write a summary"}
+        for mode in ("LOW", "HIGH"):
+            with self.subTest(mode=mode):
+                initial = {"role": "user", "content": f"AMI_CASE_{mode} retain_note"}
+                messages = [initial, self.reply, self.quote, summary]
+                parts, _ = fixture_cloud.answer(messages, [], mode)
+                saved = "AMI_CHECKPOINT_RETAINED " + cases.NOTE_TEXT.strip().splitlines()[-1]
+                self.assertEqual(parts[0]["content"], saved)
+                messages.remove(self.quote)
+                parts, _ = fixture_cloud.answer(messages, [], mode)
+                self.assertNotIn(saved, parts[0]["content"])
+
+    def test_a_previous_answer_does_not_confirm_a_missing_question(self):
+        history = [self.before, self.reply, self.quote, self.first]
+        first_result = fixture_cloud.note_followup(history)
+        self.assertNotEqual(first_result, "QUOTE_OK_second")
+        history.extend([
+            {"role": "assistant", "content": first_result},
+            {"role": "user", "content": "AMI_CASE_NOTE resumed"},
+        ])
+        self.assertEqual(fixture_cloud.note_followup(history), "INVALID_HISTORY")
+
+    def test_local_rejection_is_distinct_from_a_provider_error(self):
+        headers = Message()
+        headers["Content-Type"] = "application/json"
+        error = {"message": "AMI. Формат запроса.", "code": "invalid_request"}
+        cases._verify(400, headers, json.dumps({"error": error}), "invalid", True)
+        for status, change in (
+            (422, {"code": "provider_request"}),
+            (400, {"code": "provider_request"}),
+            (400, {"message": cases.NOTE_TEXT}),
+            (400, {"message": cases.PRIVATE_ARGUMENT}),
+        ):
+            with self.subTest(status=status), self.assertRaises(cases._Violation):
+                body = json.dumps({"error": error | change}, ensure_ascii=True)
+                cases._verify(status, headers, body, "invalid", True)
+        headers["X-Note"] = cases.SOURCE_ID
+        with self.assertRaises(cases._Violation):
+            cases._verify(400, headers, json.dumps({"error": error}), "invalid", True)
 
 
 if __name__ == "__main__":

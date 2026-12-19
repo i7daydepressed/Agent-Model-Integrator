@@ -448,9 +448,12 @@ def run(sandbox, codex, app_binary):
     sandbox.recreate()
     verify_limit(sandbox, None)
     if codex:
-        from probe_codex import auto_compaction
+        from probe_codex import auto_compaction, program
 
-        print("PASS: auto", auto_compaction(app_binary or codex, sandbox.base, sandbox.stats))
+        server = program(app_binary or codex)
+        cli_server = os.path.samefile(program(codex), server)
+        auto = auto_compaction(server, sandbox.base, sandbox.stats, cli_server=cli_server)
+        print("PASS: auto", auto)
     sandbox.new_key(limit=200000, mode="manual")
     sandbox.recreate()
     verify_limit(sandbox, 200000)
@@ -465,7 +468,8 @@ def run(sandbox, codex, app_binary):
 
         result = run_codex(sandbox.base, sandbox.stats, codex, app_binary)
         print("PASS: Codex", json.dumps(result, ensure_ascii=False))
-        print("PASS: субагенты", json.dumps(run_subagents(sandbox.base, sandbox.stats, app_binary or codex)))
+        routes = run_subagents(sandbox.base, sandbox.stats, server, cli_server=cli_server)
+        print("PASS: субагенты", json.dumps(routes))
 
 
 def main():

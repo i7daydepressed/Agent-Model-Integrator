@@ -9,7 +9,7 @@ import socket
 import threading
 import time
 
-from ami_regression_cases import EXTERNAL_ID, NOTE_TEXT, SOURCE_ID, handle_regression
+from ami_regression_cases import EXTERNAL_ID, NOTE_MARKER, NOTE_TEXT, PRIVATE_ARGUMENT, SOURCE_ID, handle_regression
 
 
 MODEL = "GigaChat/GigaChat-4-708B-A41"
@@ -43,32 +43,67 @@ def content_of(message):
     return value
 
 
-def note_checkpoint(messages):
-    # контрольная строка попадет в сводку, только если модель получила исходную цитату без служебных полей
-    quotes = [
-        content_of(item) for item in messages
-        if item["role"] == "assistant" and (content_of(item) or "").startswith("Цитата из другого чата.")
+def quote_index(messages):
+    # проверяем результат преобразования на стороне получателя, включая роль и служебные поля
+    positions = [
+        i for i, item in enumerate(messages)
+        if (content_of(item) or "").startswith("Цитата из другого чата.")
     ]
-    if len(quotes) != 1:
-        return "MISSING_QUOTE"
+    if len(positions) != 1:
+        return None
+    index = positions[0]
+    if messages[index]["role"] != "assistant" or set(messages[index]) != {"role", "content"}:
+        return None
     try:
-        text = json.loads(quotes[0].partition("\n")[2])
+        text = json.loads(content_of(messages[index]).partition("\n")[2])
     except json.JSONDecodeError:
-        return "INVALID_QUOTE"
+        return None
     if text != NOTE_TEXT:
-        return "CHANGED_QUOTE"
+        return None
     serialized = wire(messages)
-    private = (EXTERNAL_ID, SOURCE_ID, "codex_delegation", "internal_chat_message_metadata")
+    if serialized.count(NOTE_MARKER.encode()) != 1:
+        return None
+    private = (EXTERNAL_ID, SOURCE_ID, PRIVATE_ARGUMENT, "codex_delegation", "internal_chat_message_metadata")
     if any(value.encode() in serialized for value in private):
-        return "UNEXPECTED_METADATA"
-    return "AMI_CHECKPOINT_RETAINED " + text.strip().splitlines()[-1]
+        return None
+    return index
+
+
+def note_followup(messages):
+    index = quote_index(messages)
+    if index is None:
+        return "INVALID_QUOTE"
+
+    # идентификаторы ролей и ответы помогают заметить потерянный вопрос даже после перезапуска
+    history = [(item["role"], content_of(item) or "") for item in messages]
+    before = ("user", "AMI_CASE_TEXT before.")
+    if index < 2 or history.count(before) != 1 or history[index - 2:index] != [before, ("assistant", "43")]:
+        return "INVALID_ORDER"
+    if any(text.startswith("Служебная отметка AMI.") for _, text in history):
+        return "UNEXPECTED_RECEIPT"
+
+    followups = history[index + 1:]
+    expected = []
+    for step in ("first", "second", "resumed"):
+        expected.append(("user", "AMI_CASE_NOTE " + step))
+        result = "QUOTE_OK_" + step
+        if followups == expected:
+            return result
+        expected.append(("assistant", result))
+    return "INVALID_HISTORY"
 
 
 def answer(messages, names, mode):
-    if mode in {"HIGH", "AUTO_HIGH"} and not names and "summary" in content_of(messages[-1]).lower():
+    if mode == "NOTE":
+        return [dict(role="assistant", content=note_followup(messages))], "stop"
+    # после ответа с 257 999 токенами новая цитата тоже может вызвать сжатие
+    if mode in {"LOW", "HIGH", "AUTO_HIGH"} and not names and "summary" in content_of(messages[-1]).lower():
         summary = "AMI_CHECKPOINT_RETAINED"
         if any(item["role"] == "user" and "retain_note" in content_of(item) for item in messages):
-            summary = note_checkpoint(messages)
+            if quote_index(messages) is None:
+                summary = "INVALID_QUOTE"
+            else:
+                summary += " " + NOTE_TEXT.strip().splitlines()[-1]
         return [dict(role="assistant", content=summary)], "stop"
     if mode == "SECOND" and "read_note" in content_of(messages[-1]):
         # проверяем текст сводки после обоих преобразований, даже если клиент также сохранил исходное событие
@@ -233,6 +268,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if mode not in {
             "TEXT",
+            "NOTE",
             "SMOKE_SEARCH",
             "CALL",
             "SEARCH",

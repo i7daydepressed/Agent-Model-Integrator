@@ -452,7 +452,7 @@ class Sandbox:
     env: dict
 
 
-def config(home, server, alias, *, local_mcp, cli_only=False, default_web_search=False):
+def config(home, server, alias, *, local_mcp, cli_only=False, default_web_search=False, cli_server=False):
     base, proxy = server.urls
     cwd = home / "empty"
     cwd.mkdir()
@@ -470,6 +470,10 @@ wire_api = "responses"
 request_max_retries = 0
 stream_max_retries = 0
 """
+    if cli_server:
+        # отдельному серверу CLI нужен маркер профиля для чтения каталога
+        require(server.token is not None and not cli_only, "cli_server_fixture")
+        provider += f'experimental_bearer_token = "{server.token}"\n'
     # для сравнения размера каталогов оставляем прежний набор, для первого хода берем настройки Codex
     search_config = "" if default_web_search else 'web_search = "disabled"'
     preferences = f"""
@@ -502,7 +506,7 @@ required = true
 default_tools_approval_mode = "approve"
 """
     (home / "config.toml").write_text(config_text, encoding="utf-8")
-    if server.token is not None:
+    if server.token is not None and not cli_server:
         cli_profile = selection + provider + f'experimental_bearer_token = "{server.token}"\n'
         (home / "ami.config.toml").write_text(cli_profile, encoding="utf-8")
     temp = home / "tmp"
@@ -825,7 +829,7 @@ def app_server(binary, env):
         process.stdout.close()
 
 
-def app_catalog(app):
+def app_catalog(app, *, cli_server=False):
     def check_models():
         page = app.call("model/list", {"cursor": None, "limit": 100, "modelProvider": PROVIDER})
         visible = [row for row in page["data"] if not row["hidden"]]
@@ -842,6 +846,11 @@ def app_catalog(app):
             and [row["reasoningEffort"] for row in main["supportedReasoningEfforts"]] == ["none"],
             "app_server_catalog_main",
         )
+
+    # в CLI 0.162.1 отключение обнаружения моделей скрывает и явно указанный каталог
+    if cli_server:
+        check_models()
+        return False
 
     for enabled in (False, True, False):
         feature = {"api_key_model_discovery": enabled}
@@ -907,13 +916,13 @@ def check_thresholds(app, env, server, stats, cases):
     return thresholds
 
 
-def auto_compaction(binary, base_url, stats):
+def auto_compaction(binary, base_url, stats, *, cli_server=False):
     target = Target.parse(base_url)
     with (
         tempfile.TemporaryDirectory(prefix="ami-auto-") as tmp,
-        relay(target, cli_token=False) as server,
+        relay(target, cli_token=cli_server) as server,
     ):
-        env = config(Path(tmp), server, ALIAS, local_mcp=False)
+        env = config(Path(tmp), server, ALIAS, cli_server=cli_server, local_mcp=False)
         with app_server(program(binary), env) as app:
             cases = [("AUTO_LOW", 899_999, 2), ("AUTO_HIGH", 900_000, 3)]
             result = check_thresholds(app, env, server, stats, cases)
@@ -921,14 +930,16 @@ def auto_compaction(binary, base_url, stats):
         return result
 
 
-def app_cases(binary, target, stats):
+def app_cases(binary, target, stats, *, cli_server=False):
     with (
         tempfile.TemporaryDirectory(prefix="ami-codex-app-") as tmp,
-        relay(target, cli_token=False) as server,
+        relay(target, cli_token=cli_server) as server,
     ):
-        env = config(Path(tmp), server, ALIAS, local_mcp=True, default_web_search=True)
+        env = config(
+            Path(tmp), server, ALIAS, cli_server=cli_server, local_mcp=True, default_web_search=True
+        )
         with app_server(binary, env) as app:
-            toggled = app_catalog(app)
+            toggled = app_catalog(app, cli_server=cli_server)
             before = request_count(stats)
             fresh = start_thread(app, env)
             _, greeting, _ = app.turn(fresh, "AMI_CASE_TEXT first message.")
@@ -966,25 +977,20 @@ def app_cases(binary, target, stats):
         }
 
 
-def saved_thread(binary, target, stats):
+def saved_thread(binary, target, stats, *, cli_server=False):
     with (
         tempfile.TemporaryDirectory(prefix="ami-codex-saved-") as tmp,
-        relay(target, cli_token=False) as server,
+        relay(target, cli_token=cli_server) as server,
     ):
-        env = config(Path(tmp), server, ALIAS, local_mcp=True)
+        env = config(Path(tmp), server, ALIAS, cli_server=cli_server, local_mcp=True)
         before = request_count(stats)
         with app_server(binary, env) as app:
-            app_catalog(app)
+            app_catalog(app, cli_server=cli_server)
             thread = start_thread(app, env, ephemeral=False)
             usage, _, _ = app.turn(thread, "AMI_CASE_RESUME_FIRST first synthetic turn.")
             require(any(window == WINDOW for window, _ in usage), "saved_first_window")
         with app_server(binary, env) as restarted:
-            try:
-                continued = restarted.call("thread/resume", {"threadId": thread, "cwd": str(env.cwd)})
-            except RpcRejected as error:
-                if error.code == -32601:
-                    return {"status": "unsupported", "provider_requests": request_count(stats) - before}
-                raise
+            continued = restarted.call("thread/resume", {"threadId": thread, "cwd": str(env.cwd)})
             require(
                 continued["thread"]["id"] == thread
                 and continued["model"] == ALIAS
@@ -1019,12 +1025,12 @@ def saved_thread(binary, target, stats):
         }
 
 
-def check_note_compaction(app, env, server, stats, event):
+def check_note_compaction(app, env, server, stats, event, marker, tokens):
     start = len(server.snapshot())
     before = request_count(stats)
     thread = start_thread(app, env, ephemeral=False)
-    usage, _, _ = app.turn(thread, "AMI_CASE_HIGH retain_note")
-    require((WINDOW, 258_000) in usage, "external_usage")
+    usage, _, _ = app.turn(thread, f"AMI_CASE_{marker} retain_note")
+    require((WINDOW, tokens) in usage, f"external_usage_{tokens}")
     app.call("thread/inject_items", {"threadId": thread, "items": [event]})
     _, texts, _ = app.turn(thread, "AMI_CASE_SECOND read_note")
 
@@ -1037,49 +1043,56 @@ def check_note_compaction(app, env, server, stats, event):
         "external_compact_summary",
     )
     require(
-        continued.second and continued.has_checkpoint and continued.external_notes <= 1 and texts == ["NOTE_OK"],
+        continued.second and continued.has_checkpoint and continued.external_notes == 0 and texts == ["NOTE_OK"],
         "external_compact_after",
     )
-    return {"provider_requests": len(rows), "retained_in_summary": True, "separate_items": continued.external_notes}
+    return {
+        "tokens_before_note": tokens,
+        "provider_requests": len(rows),
+        "retained_in_summary": True,
+        "separate_items": continued.external_notes,
+    }
 
 
-def external_message_thread(binary, target, stats):
-    from ami_regression_cases import external_event
+def external_message_thread(binary, target, stats, *, cli_server=False):
+    from ami_regression_cases import PRIVATE_ARGUMENT, external_event
 
     with (
         tempfile.TemporaryDirectory(prefix="ami-codex-note-") as tmp,
-        relay(target, cli_token=False) as server,
+        relay(target, cli_token=cli_server) as server,
     ):
-        env = config(Path(tmp), server, ALIAS, local_mcp=False)
-        # отдельный тестовый маркер нужен клиенту для чтения каталога
-        with (Path(tmp) / "config.toml").open("a", encoding="utf-8") as profile:
-            profile.write('experimental_bearer_token = "local-fixture"\n')
-        event = external_event(internal_chat_message_metadata_passthrough={"turn_id": "fixture", "create_time": 1.25})
+        env = config(Path(tmp), server, ALIAS, cli_server=cli_server, local_mcp=False)
+        event = external_event(
+            internal_chat_message_metadata_passthrough={"turn_id": PRIVATE_ARGUMENT, "create_time": 1.25}
+        )
         before = request_count(stats)
         with app_server(binary, env) as app:
             thread = start_thread(app, env, ephemeral=False)
-            app.turn(thread, "AMI_CASE_TEXT before.")
-            try:
-                app.call("thread/inject_items", {"threadId": thread, "items": [event]})
-            except RpcRejected as error:
-                if error.code == -32601:
-                    return {"status": "unsupported"}
-                raise
+            _, initial, _ = app.turn(thread, "AMI_CASE_TEXT before.")
+            require(initial == ["43"], "external_initial")
+            app.call("thread/inject_items", {"threadId": thread, "items": [event]})
             # вставка проверяет чтение сохраненной истории, доставку проверяют в Desktop отдельно
             for step in ("first", "second"):
-                _, texts, _ = app.turn(thread, "AMI_CASE_TEXT " + step)
-                require(texts == ["43"], "external_continuation")
+                _, texts, _ = app.turn(thread, "AMI_CASE_NOTE " + step)
+                require(texts == ["QUOTE_OK_" + step], "external_continuation")
         with app_server(binary, env) as restarted:
             resumed = restarted.call("thread/resume", {"threadId": thread, "cwd": str(env.cwd)})
             require(resumed["thread"]["id"] == thread, "external_resume")
-            _, texts, _ = restarted.turn(thread, "AMI_CASE_TEXT resumed.")
-            require(texts == ["43"], "external_after_resume")
+            _, texts, _ = restarted.turn(thread, "AMI_CASE_NOTE resumed")
+            require(texts == ["QUOTE_OK_resumed"], "external_after_resume")
             rows = server.snapshot()
             count = request_count(stats) - before
             require([row.external_notes for row in rows] == [0, 1, 1, 1], "external_history")
             require(count == 4 and all(row.completed for row in rows), "external_posts")
-            compact = check_note_compaction(restarted, env, server, stats, event)
-        return {"status": "passed", "provider_requests": count, "resumed": True, "compaction": compact}
+            compact = check_note_compaction(restarted, env, server, stats, event, "HIGH", 258_000)
+            below = check_note_compaction(restarted, env, server, stats, event, "LOW", 257_999)
+        return {
+            "status": "passed",
+            "provider_requests": count,
+            "resumed": True,
+            "compaction": compact,
+            "below_limit_with_note": below,
+        }
 
 
 def run_codex(base_url, stats, binary=None, app_binary=None):
@@ -1090,15 +1103,17 @@ def run_codex(base_url, stats, binary=None, app_binary=None):
         request_count(stats)
         binary = program(binary)
         app_binary = program(app_binary or binary)
+        cli_server = os.path.samefile(binary, app_binary)
         missing = cli_case(binary, target, stats, missing=True)
         available = cli_case(binary, target, stats, missing=False)
         require(available["tool_bytes"] < missing["tool_bytes"], "cli_search_catalog_reduction")
         return {
             "cli_without_catalog": missing,
             "cli_with_catalog": available,
-            "app_server": app_cases(app_binary, target, stats),
-            "saved_thread": saved_thread(app_binary, target, stats),
-            "external_message": external_message_thread(app_binary, target, stats),
+            "server_profile": "cli" if cli_server else "desktop",
+            "app_server": app_cases(app_binary, target, stats, cli_server=cli_server),
+            "saved_thread": saved_thread(app_binary, target, stats, cli_server=cli_server),
+            "external_message": external_message_thread(app_binary, target, stats, cli_server=cli_server),
         }
     except ProbeFailure:
         raise
@@ -1117,7 +1132,7 @@ def route_snapshot(stats):
     return {name: counters[name] for name in names}
 
 
-def run_subagents(base_url, stats, binary=None):
+def run_subagents(base_url, stats, binary=None, *, cli_server=False):
     """Check both directions using the test provider's per-alias counters."""
     try:
         target = Target.parse(base_url)
@@ -1127,13 +1142,13 @@ def run_subagents(base_url, stats, binary=None):
         for parent, child in [("fixture-a", "fixture-b"), ("fixture-b", "fixture-a")]:
             with (
                 tempfile.TemporaryDirectory(prefix="ami-codex-agents-") as tmp,
-                relay(target, cli_token=False) as server,
+                relay(target, cli_token=cli_server) as server,
             ):
-                env = config(Path(tmp), server, parent, local_mcp=False)
+                env = config(Path(tmp), server, parent, cli_server=cli_server, local_mcp=False)
                 before = request_count(stats)
                 route_before = route_snapshot(stats)
                 with app_server(binary, env) as app:
-                    app_catalog(app)
+                    app_catalog(app, cli_server=cli_server)
                     thread = start_thread(app, env, parent)
                     prompt = (
                         f"AMI_CASE_ROUTE_{child[-1].upper()} Synthetic subagent routing test, no commands."
