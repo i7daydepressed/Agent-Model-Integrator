@@ -311,10 +311,13 @@ class CompactionTests(unittest.TestCase):
         installation.profile = {"base_url": "fixture URL"}
         installation.tag = "fixture-bridge"
         installation.project = "fixture"
+        installation.recover = False
+        installation.source_version = upgrade.LEGACY_VERSION
         installation.rollback_id = "fixture-image"
         with (
             patch.object(installation, "verify_files"),
             patch.object(installation, "verify_volume"),
+            patch.object(installation, "verify_service_tag"),
             patch.object(installation, "backup_image", return_value=installation.rollback_id),
             patch.object(installation, "backup_profile", return_value=installation.profile),
             patch.object(installation, "check_result"),
@@ -325,3 +328,177 @@ class CompactionTests(unittest.TestCase):
             command.call_args.kwargs["environment"],
             {"GIGABRIDGE_PORT": "4100", "GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT": "208000"},
         )
+
+
+class VersionTransitionTests(unittest.TestCase):
+    def setUp(self):
+        self.source = "sha256:" + "a" * 64
+        self.candidate = "sha256:" + "b" * 64
+        self.labels = {
+            upgrade.VERSION_LABEL: upgrade.TARGET_VERSION,
+            upgrade.SOURCE_VERSION_LABEL: upgrade.PREVIOUS_VERSION,
+            upgrade.SOURCE_IMAGE_LABEL: self.source,
+        }
+        self.config = {"Entrypoint": ["ami"], "User": upgrade.DEFAULT_USER, "Labels": self.labels}
+        self.image = {"Id": self.candidate, "Config": self.config}
+        self.service = upgrade.Installation.__new__(upgrade.Installation)
+        self.service.image = self.source
+        self.service.rollback_id = self.source
+        self.service.source_version = upgrade.PREVIOUS_VERSION
+        self.service.backup = "fixture-ami-backup:0.1.0"
+        self.service.tag = "fixture-bridge"
+        self.service.recover = False
+        self.service.pending_image = None
+        self.service.legacy = False
+
+    def test_target_dockerfile_and_project_match(self):
+        root = Path(__file__).resolve().parents[1]
+        dockerfile = (root / "Dockerfile").read_text()
+        project = (root / "AgentModelIntegrator.csproj").read_text()
+        self.assertIn(f'{upgrade.VERSION_LABEL}="{upgrade.TARGET_VERSION}"', dockerfile)
+        self.assertIn(f"<Version>{upgrade.TARGET_VERSION}</Version>", project)
+        self.assertEqual(upgrade.image_version(self.image), upgrade.TARGET_VERSION)
+        upgrade.checked_manifest()
+
+    def test_template_checked_before_docker(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / ".env").write_text("CLOUD_RU_API_KEY=fixture\n")
+            (root / ".env").chmod(0o600)
+            compose = root / "compose.yaml"
+            original = upgrade.checked_manifest()
+            with patch.object(upgrade, "ROOT", root), patch.object(upgrade, "command") as runner:
+                compose.write_bytes(original.replace(b"\n", b"\r\n"))
+                self.assertEqual(upgrade.checked_manifest(), original)
+                compose.write_bytes(original.replace(b"/var/lib/ami", b"/wrong"))
+                with self.assertRaisesRegex(upgrade.UpdateError, "compose.yaml"):
+                    upgrade.Installation()
+                runner.assert_not_called()
+
+    def test_supported_routes(self):
+        prefix = "http://127.0.0.1:4080/"
+        for address in ("ami-" + "a" * 48, "giga-" + "b" * 48, "giga-" + "c" * 32):
+            table = {"base_url": prefix + address + "/v1"}
+            upgrade.require_local_route(table, 4080)
+            if address.startswith("ami-"):
+                with self.assertRaises(upgrade.UpdateError):
+                    upgrade.previous_route(table, 4080)
+        for bad in ("ami-" + "a" * 32, "giga-" + "b" * 47, "ami-" + "f" * 48 + "/extra"):
+            with self.assertRaises(upgrade.UpdateError):
+                upgrade.require_local_route({"base_url": prefix + bad + "/v1"}, 4080)
+
+    def test_unknown_version_or_unexpected_image_user(self):
+        self.labels[upgrade.VERSION_LABEL] = "unknown"
+        with self.assertRaises(upgrade.UpdateError):
+            upgrade.image_version(self.image)
+        self.labels[upgrade.VERSION_LABEL] = upgrade.PREVIOUS_VERSION
+        self.config["User"] = "1001:65532"
+        with self.assertRaises(upgrade.UpdateError):
+            upgrade.image_version(self.image)
+
+    def test_source_must_be_exact_and_different_from_candidate(self):
+        self.assertEqual(upgrade.upgrade_source(self.image), (upgrade.PREVIOUS_VERSION, self.source))
+        for value in (None, "", self.source[:19], self.source + "!", self.candidate, 123):
+            self.labels[upgrade.SOURCE_IMAGE_LABEL] = value
+            with self.assertRaises(upgrade.UpdateError):
+                upgrade.upgrade_source(self.image)
+        self.labels[upgrade.SOURCE_IMAGE_LABEL] = self.source
+        self.labels[upgrade.SOURCE_VERSION_LABEL] = upgrade.TARGET_VERSION
+        with self.assertRaises(upgrade.UpdateError):
+            upgrade.upgrade_source(self.image)
+
+    def test_no_volume_creation_or_route_import_on_ami(self):
+        self.service.old_volume = "fixture_bridge_state"
+        self.service.volume = "fixture_bridge_state_u65532"
+        with patch.object(upgrade, "command") as runner:
+            self.service.prepare_volume(self.candidate)
+            runner.assert_not_called()
+
+    def test_unavailable_docker_is_not_a_free_backup_tag(self):
+        with patch.object(upgrade.subprocess, "run", return_value=SimpleNamespace(returncode=1)):
+            with self.assertRaises(upgrade.UpdateError):
+                self.service.check_backup_tag()
+        with patch.object(upgrade, "command", side_effect=[b"", self.source.encode(), self.candidate.encode()]):
+            self.service.check_backup_tag()
+            self.service.check_backup_tag()
+            with self.assertRaises(upgrade.UpdateError):
+                self.service.check_backup_tag()
+
+    def test_foreign_tag_not_replaced_even_during_recovery(self):
+        with patch.object(upgrade, "inspect_one", return_value=self.image):
+            with self.assertRaises(upgrade.UpdateError):
+                self.service.verify_service_tag()
+            self.service.pending_image = self.candidate
+            self.service.verify_service_tag()
+            self.image["Id"] = "sha256:" + "c" * 64
+            with self.assertRaises(upgrade.UpdateError):
+                self.service.verify_service_tag()
+
+    def test_backup_id_checked_even_when_version_matches(self):
+        self.labels[upgrade.VERSION_LABEL] = upgrade.PREVIOUS_VERSION
+        with patch.object(upgrade, "inspect_one", return_value=self.image):
+            with self.assertRaises(upgrade.UpdateError):
+                self.service.backup_image()
+            self.image["Id"] = self.source
+            self.assertEqual(self.service.backup_image(), self.source)
+
+    def test_ami_uses_current_manifest_without_legacy_settings(self):
+        self.service.manifest = b"fixture"
+        self.service.volume = "fixture_bridge_state_u65532"
+        self.service.profile = {"base_url": "fixture URL"}
+        self.service.project = "fixture"
+        with (
+            patch.object(self.service, "verify_files"),
+            patch.object(self.service, "verify_service_tag"),
+            patch.object(self.service, "verify_volume") as verify_volume,
+            patch.object(self.service, "backup_image", return_value=self.source),
+            patch.object(self.service, "backup_profile", return_value=self.service.profile),
+            patch.object(self.service, "check_result") as result,
+            patch.object(upgrade, "previous_manifest") as legacy,
+            patch.object(upgrade, "command") as command,
+        ):
+            self.service.restore(self.service.source_manifest())
+        legacy.assert_not_called()
+        verify_volume.assert_called_once_with(self.service.volume)
+        result.assert_called_once_with("ami", self.source)
+        self.assertIsNone(command.call_args.kwargs["environment"])
+        self.assertEqual(command.call_args.kwargs["data"], self.service.manifest)
+
+    def test_restoration_stops_if_container_or_backup_changes_while_reading(self):
+        self.service.recover = True
+        self.service.container = "candidate-container"
+        self.service.volume = "fixture_bridge_state"
+        self.service.profile = {"base_url": "fixture URL"}
+        with (
+            patch.object(self.service, "verify_files"),
+            patch.object(self.service, "verify_volume"),
+            patch.object(self.service, "verify_service_tag"),
+            patch.object(self.service, "backup_image") as backup,
+            patch.object(self.service, "backup_profile", return_value=self.service.profile),
+            patch.object(upgrade, "service_id", return_value="other") as current,
+            patch.object(upgrade, "command") as command,
+        ):
+            backup.return_value = self.source
+            with self.assertRaisesRegex(upgrade.UpdateError, "Контейнер изменился"):
+                self.service.restore(b"fixture")
+            current.return_value = self.service.container
+            backup.side_effect = [self.source, upgrade.UpdateError("new backup")]
+            with self.assertRaisesRegex(upgrade.UpdateError, "new backup"):
+                self.service.restore(b"fixture")
+            command.assert_not_called()
+
+    def test_changed_backup_after_profile_prevents_switch(self):
+        self.service.version = upgrade.PREVIOUS_VERSION
+        self.service.profile = {"base_url": "fixture URL"}
+        with (
+            patch.object(self.service, "source_manifest", return_value=b"fixture"),
+            patch.object(self.service, "candidate", return_value=self.candidate),
+            patch.object(self.service, "verify_unchanged"),
+            patch.object(self.service, "check_backup_tag"),
+            patch.object(self.service, "backup_image", side_effect=[self.source, upgrade.UpdateError("new backup")]),
+            patch.object(self.service, "backup_profile", return_value=self.service.profile),
+            patch.object(upgrade, "command") as command,
+        ):
+            with self.assertRaisesRegex(upgrade.UpdateError, "new backup"):
+                self.service.upgrade()
+            command.assert_called_once_with("docker", "tag", self.source, self.service.backup)

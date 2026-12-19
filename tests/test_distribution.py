@@ -43,6 +43,7 @@ class DistributionTests(unittest.TestCase):
         for name in (
             ".editorconfig",
             "Program.cs",
+            "tests/probe_ami_upgrade.py",
             "AgentModelIntegrator.csproj",
             "appsettings.json",
             "Dockerfile",

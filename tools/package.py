@@ -83,6 +83,7 @@ FILES = (
     "tests/local_forwarder.py",
     "tests/probe_codex.py",
     "tests/probe_compose.py",
+    "tests/probe_ami_upgrade.py",
     "tests/probe_upgrade.py",
     "tests/test_connect.py",
     "tests/test_distribution.py",

@@ -10,7 +10,7 @@ AMI := docker compose exec -T bridge ami
 
 .PHONY: help init desktop cli up down restart rebuild status logs health config
 .PHONY: check-settings migrate-settings upgrade-check upgrade rollback smoke smoke-tools smoke-search
-.PHONY: test test-unit test-dotnet test-compose test-codex test-upgrade check package
+.PHONY: test test-unit test-dotnet test-compose test-codex test-upgrade test-ami-upgrade check package
 
 help: ## Показать команды
 	@awk 'BEGIN { FS = ":.*## " } /^##@ / { print "\n" substr($$0, 5) } /^[a-z][a-z-]*:.*## / { printf "  make %-16s %s\n", $$1, $$2 }' Makefile
@@ -39,14 +39,14 @@ cli: up ## Создать профиль для codex --profile ami
 migrate-settings: ## Перенести имена порта и порога в .env без остановки контейнера
 	@$(PYTHON) -B tools/upgrade.py migrate-settings
 
-##@ Обновление работающей установки v0.0.1
+##@ Обновление работающей установки v0.0.1 или v0.1.0
 upgrade-check: ## Проверить новую сборку без остановки прежней
 	@$(PYTHON) -B tools/upgrade.py check
 
 upgrade: ## Обновить с проверкой адреса и автоматическим возвратом при сбое
 	@$(PYTHON) -B tools/upgrade.py upgrade
 
-rollback: ## Вернуть локальный образ v0.0.1, в нём есть риск экспорта ключа
+rollback: ## Вернуть исходный образ последнего обновления (у v0.0.1 есть риск экспорта ключа)
 	@$(PYTHON) -B tools/upgrade.py rollback
 
 ##@ Управление службой
@@ -102,7 +102,10 @@ test-compose: ## Прогнать протокол, нагрузку, смену
 test-codex: ## Прогнать стенд с установленными Codex CLI и app-server
 	$(PYTHON) -Bu tests/probe_compose.py --codex "$(CLI)" --app-server "$(APP_SERVER)"
 
-test-upgrade: ## Проверить обновление и откат с v0.0.1 из локальной истории Git
+test-ami-upgrade: ## Проверить переход с v0.1.0 и возврат к тому же образу
+	$(PYTHON) -Bu tests/probe_ami_upgrade.py
+
+test-upgrade: test-ami-upgrade ## Проверить обновление и возврат для v0.1.0 и v0.0.1 из истории Git
 	$(PYTHON) -Bu tests/probe_upgrade.py
 
 check: test test-compose ## Выполнить автономные проверки без установленного Codex

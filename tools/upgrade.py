@@ -1,4 +1,4 @@
-"""Проверяет и переносит настройки AMI, обновляет v0.0.1 без смены локального URL."""
+"""Проверяет и переносит настройки AMI, обновляет v0.0.1 или v0.1.0 с возвратом исходного образа."""
 
 import argparse
 import hashlib
@@ -21,6 +21,15 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE_COMMIT = "8267fe55c5e3bbc86d953312a7370b62c6ddc048"
 BASE_SHA256 = "491b7bf2a146ff592d46a64979498eb96a4dc2e893b0857a1a49dfc5f71df3e2"
 PROVIDER = "gigachat-4-708b"
+LEGACY_VERSION = "0.0.1"
+PREVIOUS_VERSION = "0.1.0"
+TARGET_VERSION = "0.1.5-dev"
+VERSION_LABEL = "org.opencontainers.image.version"
+SOURCE_VERSION_LABEL = "io.ami.upgrade.source-version"
+SOURCE_IMAGE_LABEL = "io.ami.upgrade.source-image"
+ADDRESS_LABEL = "io.ami.upgrade.address-sha256"
+COMPOSE_SHA256 = "4aef044ba07a62e4a5311fd9df3103923fbeadf45909c66ca9ba5bf5337c46b5"
+DEFAULT_USER = "65532:65532"
 
 
 class UpdateError(Exception):
@@ -78,6 +87,16 @@ def previous_manifest():
     return clean
 
 
+def checked_manifest():
+    # при возврате к v0.1.0 тот же файл задает и адрес прослушивания, и подключение состояния
+    manifest = ROOT / "compose.yaml"
+    require(not manifest.is_symlink(), "При обновлении нужен штатный compose.yaml без ссылки.")
+    raw = manifest.read_bytes().replace(b"\r\n", b"\n").rstrip() + b"\n"
+    require(hashlib.sha256(raw).hexdigest() == COMPOSE_SHA256,
+            "Для обновления нужен исходный compose.yaml из этой поставки.")
+    return raw
+
+
 def inspect_one(kind, identifier):
     data = command("docker", kind, "inspect", identifier)
     (entry,) = json.loads(data)
@@ -120,6 +139,12 @@ def previous_route(table, port):
     return match.group(1).encode("ascii")
 
 
+def require_local_route(table, port):
+    # у установок AMI может сохраниться адрес, ранее выданный GigaBridge
+    pattern = rf"http://127\.0\.0\.1:{port}/(?:ami-[a-f0-9]{{48}}|giga-[a-f0-9]{{32}}(?:[a-f0-9]{{16}})?)/v1"
+    require(re.fullmatch(pattern, table["base_url"]), "Неожиданный локальный адрес AMI.")
+
+
 def compaction_mode(value):
     require(value in ("manual", "auto"), "AMI_COMPACTION_MODE должен быть manual или auto.")
     return value
@@ -136,7 +161,7 @@ def compaction_threshold(value):
 
 
 def check_listener(table, port, threshold, mode="manual"):
-    previous_route(table, port)
+    require_local_route(table, port)
     for endpoint in ("/health", "/models"):
         client = http.client.HTTPConnection("127.0.0.1", port, timeout=6)
         try:
@@ -311,11 +336,45 @@ RESTRICTED_RUN = (
 OLD_PROGRAM = ["/opt/gigabridge/gigabridge"]
 
 
+def image_version(image):
+    config = image["Config"]
+    require(config["User"] == DEFAULT_USER, "Неожиданный пользователь образа.")
+    if config["Entrypoint"] == OLD_PROGRAM:
+        return LEGACY_VERSION
+    version = (config.get("Labels") or {}).get(VERSION_LABEL)
+    require(
+        config["Entrypoint"] == ["ami"] and version in (PREVIOUS_VERSION, TARGET_VERSION),
+        "Неизвестная версия или точка входа образа AMI.",
+    )
+    return version
+
+
+def address_digest(table):
+    return hashlib.sha256(table["base_url"].encode("ascii")).hexdigest()
+
+
+def upgrade_source(image):
+    # одинаковые версии могут относиться к разным сборкам, тег Docker можно перенести
+    labels = image["Config"].get("Labels") or {}
+    version = labels.get(SOURCE_VERSION_LABEL)
+    identifier = labels.get(SOURCE_IMAGE_LABEL)
+    require(
+        version in (LEGACY_VERSION, PREVIOUS_VERSION)
+        and isinstance(identifier, str)
+        and re.fullmatch(r"sha256:[0-9a-f]{64}", identifier)
+        and identifier != image["Id"],
+        "Для этого образа не подтверждена исходная установка. Возврат остановлен.",
+    )
+    return version, identifier
+
+
 class Installation:
     def __init__(self, recover=False):
         self.env_file = ROOT / ".env"
         self.snapshot = check_files()
+        self.manifest = checked_manifest()
         self.recover = recover
+        self.pending_image = None
         config = json.loads(command("docker", "compose", "config", "--format", "json"))
         self.project = config["name"]
         self.service = config["services"]["bridge"]
@@ -326,7 +385,6 @@ class Installation:
         self.old_volume = self.project + "_bridge_state"
         self.volume = config["volumes"]["bridge_state"]["name"]
         self.tag = command("docker", "compose", "config", "--images").decode()
-        self.backup = self.project + "-ami-backup:0.0.1"
         user = self.service["user"]
         require(
             self.tag == self.project + "-bridge" and re.fullmatch("[1-9][0-9]{0,9}:65532", user),
@@ -340,36 +398,45 @@ class Installation:
         self.container = service_id(include_stopped=recover)
         current = inspect_one("container", self.container)
         self.image = current["Image"]
-        self.legacy = current["Config"]["Entrypoint"] == OLD_PROGRAM
+        running_image = inspect_one("image", self.image)
+        self.version = image_version(running_image)
+        self.legacy = self.version == LEGACY_VERSION
         self.verify_container(current, self.legacy, self.image)
-        self.verify_volume(self.old_volume)
+        self.verify_volume(self.old_volume if self.legacy else self.volume)
+        self.verify_service_tag()
         if recover:
-            require(not self.legacy, "Контейнер уже использует v0.0.1.")
-            # после сбоя служба может не отвечать, читаем исходный том без сети и без ключа
-            self.rollback_id = self.backup_image()
-            self.profile = self.backup_profile(self.rollback_id)
-            if self.volume != self.old_volume:
-                self.verify_volume(self.volume)
-                current_profile = command(
-                    *RESTRICTED_RUN,
-                    "--user",
-                    self.service["user"],
-                    "--env",
-                    f"AMI_PORT={self.port}",
-                    "--mount",
-                    f"type=volume,source={self.volume},target=/var/lib/ami,readonly",
-                    self.image,
-                    "config",
-                    "--default",
-                )
-                require(
-                    parse_profile(current_profile) == self.profile,
-                    "В томах AMI и v0.0.1 разные адреса. Возврат остановлен.",
-                )
+            require(self.version == TARGET_VERSION, "Возврат возможен только после обновления через make upgrade.")
+            self.source_version, self.rollback_id = upgrade_source(running_image)
+        else:
+            self.source_version = self.version
+            self.rollback_id = self.image
+        self.backup = self.project + "-ami-backup:" + self.source_version
+
+        if recover:
+            self.profile = self.recovery_profile()
+            # общий том мог получить другой, формально корректный адрес после обновления
+            require(
+                running_image["Config"]["Labels"].get(ADDRESS_LABEL) == address_digest(self.profile),
+                "Адрес отличается от исходного. Возврат остановлен.",
+            )
         else:
             self.profile = read_profile(self.container, "gigabridge" if self.legacy else "ami")
+            if self.legacy:
+                previous_route(self.profile, self.port)
             mode = "manual" if self.legacy else self.compaction_mode
             check_listener(self.profile, self.port, self.threshold, mode)
+
+    def recovery_profile(self):
+        # при остановленной службе получаем адрес из тома без сети и ключа
+        if self.source_version == LEGACY_VERSION:
+            self.verify_volume(self.old_volume)
+        original = self.backup_profile(self.backup_image())
+        if self.source_version == LEGACY_VERSION and self.volume != self.old_volume:
+            require(
+                self.read_volume_profile(self.image, legacy=False) == original,
+                "В томах AMI и v0.0.1 разные адреса. Возврат остановлен.",
+            )
+        return original
 
     def verify_container(self, current, legacy, image):
         labels = current["Config"]["Labels"]
@@ -390,8 +457,11 @@ class Installation:
             current["HostConfig"]["PortBindings"] == expected_ports,
             "Публикация порта отличается от ожидаемой.",
         )
+        expected_user = DEFAULT_USER if legacy else self.service["user"]
+        require(current["Config"]["User"] == expected_user, "UID контейнера расходится с настройками.")
         if not legacy:
-            require(labels.get("org.opencontainers.image.version") == "0.1.0", "Неизвестная версия AMI.")
+            require(labels.get(VERSION_LABEL) == image_version(inspect_one("image", image)),
+                    "Версия контейнера и образа не совпадает.")
         mount = "/var/lib/gigabridge" if legacy else "/var/lib/ami"
         volume = self.old_volume if legacy else self.volume
         require(
@@ -416,43 +486,64 @@ class Installation:
             check_files() == self.snapshot, "Настройки изменились во время проверки. Повторите обновление."
         )
 
+    def verify_service_tag(self):
+        active = inspect_one("image", self.tag)["Id"]
+        require(active == self.image or (self.pending_image and active == self.pending_image),
+                "Рабочая метка образа изменилась. Переключение остановлено.")
+
     def verify_unchanged(self):
         self.verify_files()
+        self.verify_service_tag()
         require(
             service_id(include_stopped=self.recover) == self.container,
             "Контейнер изменился во время проверки. Повторите обновление.",
         )
 
+    def check_backup_tag(self):
+        # пустой список означает свободную метку, ошибка получения списка прерывает обновление
+        matches = command("docker", "image", "ls", "--quiet", "--no-trunc", self.backup)
+        require(not matches or matches.decode() == self.rollback_id,
+                "Метка резервного образа уже занята другой сборкой.")
+
     def backup_image(self):
         backup = inspect_one("image", self.backup)
         require(
-            backup["Config"]["Entrypoint"] == OLD_PROGRAM and backup["Config"]["User"] == "65532:65532",
-            "Не найден сохранённый образ v0.0.1.",
+            backup["Id"] == self.rollback_id and image_version(backup) == self.source_version,
+            "Резервная метка больше не указывает на исходный образ. Возврат остановлен.",
         )
         return backup["Id"]
 
     def backup_profile(self, image):
+        return self.read_volume_profile(image, legacy=self.source_version == LEGACY_VERSION)
+
+    def read_volume_profile(self, image, legacy):
+        volume = self.old_volume if legacy else self.volume
+        directory = "/var/lib/gigabridge" if legacy else "/var/lib/ami"
+        variable = "GIGABRIDGE_PORT" if legacy else "AMI_PORT"
         raw = command(
             *RESTRICTED_RUN,
             "--user",
-            "65532:65532",
+            DEFAULT_USER if legacy else self.service["user"],
             "--env",
-            f"GIGABRIDGE_PORT={self.port}",
+            f"{variable}={self.port}",
             "--mount",
-            f"type=volume,source={self.old_volume},target=/var/lib/gigabridge,readonly",
+            f"type=volume,source={volume},target={directory},readonly",
             image,
             "config",
             "--default",
         )
         table = parse_profile(raw)
-        previous_route(table, self.port)
+        if legacy:
+            previous_route(table, self.port)
+        else:
+            require_local_route(table, self.port)
         return table
 
     def prepare_volume(self, candidate):
-        if self.volume == self.old_volume:
+        if not self.legacy or self.volume == self.old_volume:
             return
         # другой UID не получает доступ к файлу 0600 прежнего владельца
-        if not command("docker", "volume", "inspect", self.volume, optional=True):
+        if not command("docker", "volume", "ls", "--quiet", "--filter", f"name=^{self.volume}$"):
             command(
                 "docker",
                 "volume",
@@ -479,11 +570,20 @@ class Installation:
 
     def candidate(self):
         print("Сборка и проверка с томом только для чтения…", flush=True)
-        candidate = command("docker", "build", "--quiet", ".", timeout=1200).decode().splitlines()[-1]
-        image = inspect_one("image", candidate)
+        # для проверки общего тома сохраняем контрольную сумму, без самого адреса и ключа
+        built = command(
+            "docker", "build", "--quiet",
+            "--label", f"{SOURCE_VERSION_LABEL}={self.source_version}",
+            "--label", f"{SOURCE_IMAGE_LABEL}={self.rollback_id}",
+            "--label", f"{ADDRESS_LABEL}={address_digest(self.profile)}",
+            ".", timeout=1200,
+        )
+        image = inspect_one("image", built.decode().splitlines()[-1])
         require(
-            image["Config"]["Labels"]["org.opencontainers.image.version"] == "0.1.0",
-            "Неожиданная версия собранного образа.",
+            image_version(image) == TARGET_VERSION
+            and upgrade_source(image) == (self.source_version, self.rollback_id)
+            and image["Config"]["Labels"].get(ADDRESS_LABEL) == address_digest(self.profile),
+            "Неожиданная версия или метки собранного образа.",
         )
         candidate = image["Id"]
         self.verify_unchanged()
@@ -550,12 +650,20 @@ class Installation:
 
     def restore(self, manifest):
         self.verify_files()
-        self.verify_volume(self.old_volume)
+        legacy = self.source_version == LEGACY_VERSION
+        self.verify_volume(self.old_volume if legacy else self.volume)
         backup = self.backup_image()
         require(
             backup == self.rollback_id and self.backup_profile(backup) == self.profile,
             "Резервный образ или адрес изменился.",
         )
+        # после чтения тома повторяем проверку. при автоматическом возврате контейнер уже мог смениться
+        if self.recover:
+            self.verify_unchanged()
+        else:
+            self.verify_files()
+            self.verify_service_tag()
+        self.backup_image()
         command("docker", "tag", backup, self.tag)
         # сборка запрещена, используется только сохраненный локальный образ предыдущей версии
         command(
@@ -580,31 +688,37 @@ class Installation:
             environment={
                 "GIGABRIDGE_PORT": str(self.port),
                 "GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT": str(self.threshold),
-            },
+            } if legacy else None,
         )
-        self.check_result("gigabridge", backup)
+        self.check_result("gigabridge" if legacy else "ami", backup)
+
+    def source_manifest(self):
+        if self.source_version == LEGACY_VERSION:
+            return previous_manifest()
+        # после migrate-settings описания службы v0.1.0 и этой ветки эквивалентны
+        self.verify_files()
+        return self.manifest
 
     def upgrade(self, check_only=False):
-        if not self.legacy:
-            print("AMI v0.1.0 уже работает. Адрес и каталог проверены.")
+        if self.version == TARGET_VERSION:
+            print(f"AMI v{TARGET_VERSION} уже работает. Адрес и каталог проверены.")
             return
-        manifest = previous_manifest()
+        manifest = self.source_manifest()
+        self.check_backup_tag()
         candidate = self.candidate()
         self.verify_unchanged()
+        self.check_backup_tag()
         if check_only:
             print("PASS: прежний адрес сохранён, работающая служба не заменялась.")
             return
-        saved = command("docker", "image", "inspect", "--format", "{{.Id}}", self.backup, optional=True)
-        require(
-            not saved or saved.decode() == self.image, "Метка резервного образа уже занята другой сборкой."
-        )
         command("docker", "tag", self.image, self.backup)
-        self.rollback_id = self.image
         require(
             self.backup_image() == self.image and self.backup_profile(self.image) == self.profile,
             "Не подтверждён возврат к прежнему образу и адресу.",
         )
         self.verify_unchanged()
+        self.backup_image()
+        self.pending_image = candidate
         print("Кандидат готов. Переключение службы bridge…", flush=True)
         try:
             command("docker", "tag", candidate, self.tag)
@@ -631,8 +745,10 @@ class Installation:
                 raise UpdateError(
                     "Обновление и автоматический возврат не завершились. Сохраните том и проверьте Docker."
                 ) from None
-            raise UpdateError("Обновление не прошло проверку. Восстановлена v0.0.1.") from None
-        print("PASS: AMI v0.1.0, сохранены .env, адрес и каталог модели.")
+            raise UpdateError(
+                f"Обновление не прошло проверку. Восстановлена v{self.source_version}."
+            ) from None
+        print(f"PASS: AMI v{TARGET_VERSION}, сохранены .env, адрес и каталог модели.")
 
 
 def main():
@@ -650,8 +766,10 @@ def main():
         installation = Installation(recover=args.operation == "rollback")
         if args.operation == "rollback":
             installation.verify_unchanged()
-            installation.restore(previous_manifest())
-            print("Восстановлена v0.0.1. Не экспортируйте контейнер, в архив может попасть ключ.")
+            installation.restore(installation.source_manifest())
+            print(f"Восстановлена v{installation.source_version}.")
+            if installation.source_version == LEGACY_VERSION:
+                print("Не экспортируйте контейнер, в архив может попасть ключ.")
         else:
             installation.upgrade(check_only=args.operation == "check")
     except UpdateError as error:
