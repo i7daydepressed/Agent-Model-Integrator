@@ -206,7 +206,7 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
     private JsonObject BuildItem(FunctionParts call, CancellationToken cancellation) {
         string callId = call.Id.ToString();
         string wireName = call.Name.ToString();
-        if (string.IsNullOrWhiteSpace(callId) || request.PreviousCalls.Contains(callId)
+        if (string.IsNullOrWhiteSpace(callId) || request.ReservedIds.Contains(callId)
             || !request.Names.TryGetValue(wireName, out ToolName? original)
             || (request.SelectedTool is not null && request.SelectedTool != wireName)) {
             throw UpstreamError();

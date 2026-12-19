@@ -30,12 +30,14 @@ internal sealed class ChatRequestMapper(
     private readonly Dictionary<string, ToolName> historicalNames = new(StringComparer.Ordinal);
     private readonly Dictionary<string, JsonObject> definitions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> expectedResults = new(StringComparer.Ordinal);
-    private readonly HashSet<string> callIds = new(StringComparer.Ordinal);
+    // следующий ход вернет и цитаты, и вызовы в одной истории
+    private readonly HashSet<string> reservedIds = new(StringComparer.Ordinal);
     private readonly JsonArray messages = new();
     private readonly LimitedToolBuffer toolBuffer = new(MaximumToolsBytes);
     private int toolsBytes = 2;
     private JsonArray? activeCalls;
     private bool receivingResults;
+    private bool lastItemIsExternal;
     private bool webSearchUnavailable;
 
     public static PreparedChatRequest Prepare(
@@ -102,6 +104,15 @@ internal sealed class ChatRequestMapper(
         }
 
         (string choice, string? selectedTool) = ReadToolChoice(input["tool_choice"]);
+        if (lastItemIsExternal) {
+            if (choice == "required") {
+                throw InvalidRequest();
+            }
+            // 708b может отклонить две завершающие реплики assistant подряд
+            // добавляем только фиксированную границу, текст цитаты остается в предыдущем сообщении
+            AppendMessage("user", ExternalMessageMapper.ReceiptPrompt);
+            choice = "none";
+        }
         if (definitions.Count != 0) {
             var functions = new JsonArray(definitions.Values.ToArray());
             chat["tools"] = functions;
@@ -118,7 +129,7 @@ internal sealed class ChatRequestMapper(
         }
 
         cancellation.ThrowIfCancellationRequested();
-        return new PreparedChatRequest(payload, streaming, options.Alias, names, callIds, choice, selectedTool,
+        return new PreparedChatRequest(payload, streaming, options.Alias, names, reservedIds, choice, selectedTool,
             allowParallelCalls, options.CacheConvention, webSearchUnavailable);
     }
 
@@ -208,6 +219,7 @@ internal sealed class ChatRequestMapper(
 
     private void AddEntry(JsonObject item) {
         string kind = OptionalString(item, "type") ?? "message";
+        lastItemIsExternal = false;
         switch (kind) {
             case "message" when expectedResults.Count == 0:
                 string role = ReadString(item, "role");
@@ -219,6 +231,14 @@ internal sealed class ChatRequestMapper(
             case "function_call":
             case "tool_search_call":
                 AddCall(item, kind == "tool_search_call");
+                break;
+            case "function_call_output" when !item.ContainsKey("call_id") && expectedResults.Count == 0:
+                (string id, string quote) = ExternalMessageMapper.Read(item);
+                if (!reservedIds.Add(id)) {
+                    throw InvalidRequest();
+                }
+                AppendMessage("assistant", quote);
+                lastItemIsExternal = true;
                 break;
             case "function_call_output":
             case "tool_search_output":
@@ -251,7 +271,7 @@ internal sealed class ChatRequestMapper(
 
     private void AddCall(JsonObject item, bool search) {
         string id = ReadNonemptyString(item, "call_id");
-        if (receivingResults || !callIds.Add(id)) {
+        if (receivingResults || !reservedIds.Add(id)) {
             throw InvalidRequest();
         }
 

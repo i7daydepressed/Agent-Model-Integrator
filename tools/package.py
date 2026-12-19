@@ -53,6 +53,7 @@ FILES = (
     "Makefile",
     "Mappers/ChatRequestMapper.cs",
     "Mappers/ChatResponseMapper.cs",
+    "Mappers/ExternalMessageMapper.cs",
     "Mappers/LimitedToolBuffer.cs",
     "Program.cs",
     "README.md",

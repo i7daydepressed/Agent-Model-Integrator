@@ -24,6 +24,7 @@ internal static class UnitTests {
         CheckCredentials();
         CheckUsage();
         CheckRequestMapping();
+        CheckExternalMessages();
         CheckDesktopSearch();
         await CheckRepliesAsync();
         Console.WriteLine($"PASS: {passed} проверок .NET");
@@ -262,6 +263,98 @@ internal static class UnitTests {
         request.Remove("client_metadata");
         request["api_key"] = "fixture";
         Reject<RequestValidationException>(() => ChatRequestMapper.Prepare(request, route, default), "provider override");
+    }
+
+    private static void CheckExternalMessages() {
+        const string source = "11111111-2222-4333-8444-555555555555";
+        const string text = "  Код \"А\".\r\nЕсли x < y && y > 1, вернуть 43.  ";
+        string envelope = $"<codex_delegation>\r\n  <source_thread_id>{source}</source_thread_id>\r\n" +
+            $"  <input>{text}</input>\r\n</codex_delegation>";
+        var route = new ChatAdapterOptions("test", "provider", CacheConvention.SeparateFromInputAndTotal);
+        var incoming = new JsonObject {
+            ["type"] = "function_call_output",
+            ["namespace"] = "codex_app",
+            ["name"] = "send_message_to_thread",
+            ["id"] = "fco_synthetic-1",
+            ["output"] = envelope
+        };
+        var history = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "начало" }, incoming);
+        var request = new JsonObject {
+            ["model"] = "test",
+            ["input"] = history,
+            ["tools"] = new JsonArray(new JsonObject { ["type"] = "function", ["name"] = "read" })
+        };
+        PreparedChatRequest Prepare() => ChatRequestMapper.Prepare(request, route, default);
+
+        PreparedChatRequest last = Prepare();
+        Require(last.ToolChoice == "none", "no automatic call from a quote");
+        JsonArray receipt = JsonNode.Parse(last.Payload)!["messages"]!.AsArray();
+        Require(receipt.Count == 3 && (string?)receipt[1]!["role"] == "assistant" &&
+                (string?)receipt[2]!["role"] == "user" &&
+                (string?)receipt[2]!["content"] == ExternalMessageMapper.ReceiptPrompt, "fixed receipt only at end");
+        JsonNode declarations = request["tools"]!;
+        request.Remove("tools");
+        PreparedChatRequest withoutTools = Prepare();
+        JsonObject outgoing = JsonNode.Parse(withoutTools.Payload)!.AsObject();
+        Require(withoutTools.ToolChoice == "none" && !outgoing.ContainsKey("tools") &&
+                !outgoing.ContainsKey("tool_choice"), "no declarations synthesized");
+        request["tools"] = declarations;
+        request["tool_choice"] = "required";
+        Reject<RequestValidationException>(() => Prepare(), "required on a final quote");
+        request["tool_choice"] = new JsonObject { ["type"] = "function", ["name"] = "read" };
+        Reject<RequestValidationException>(() => Prepare(), "named choice on a final quote");
+
+        // повтор истории в следующем запросе допустим, повтор в одном запросе нет
+        request.Remove("tool_choice");
+        incoming["internal_chat_message_metadata_passthrough"] = new JsonObject {
+            ["turn_id"] = "private-marker",
+            ["create_time"] = 1.25
+        };
+        history.Add(new JsonObject { ["role"] = "user", ["content"] = "дальше" });
+        PreparedChatRequest next = Prepare();
+        Require(next.ToolChoice == "auto" && next.ReservedIds.Contains("fco_synthetic-1"), "next turn");
+        string payload = Encoding.UTF8.GetString(next.Payload);
+        foreach (string marker in new[] { source, "fco_synthetic-1", "private-marker", "codex_delegation", "turn_id" }) {
+            Require(!payload.Contains(marker), "no private field " + marker);
+        }
+        JsonArray messages = JsonNode.Parse(payload)!["messages"]!.AsArray();
+        Require(messages.Count == 3 && (string?)messages[0]!["content"] == "начало" &&
+                (string?)messages[2]!["content"] == "дальше", "history order");
+        JsonObject quote = messages[1]!.AsObject();
+        Require(quote.Count == 2 && (string?)quote["role"] == "assistant", "no fake tool result");
+        string[] parts = quote["content"]!.GetValue<string>().Split('\n');
+        Require(parts.Length == 2 && parts[0].Contains("Цитата из другого чата") &&
+                JsonNode.Parse(parts[1])!.GetValue<string>() == text, "preserve untrusted text once");
+
+        history.Add(incoming.DeepClone());
+        Reject<RequestValidationException>(() => Prepare(), "duplicate external id");
+        history.RemoveAt(history.Count - 1);
+        foreach (string broken in new[] {
+            envelope.Replace(source, "+1111111-2222-4333-8444-555555555555"),
+            envelope.Replace(source, "0x111111-2222-4333-8444-555555555555"),
+            envelope.Replace(source, "not-a-thread"),
+            envelope.Replace(text, "\n\t "),
+            envelope.Replace(text, "<input>nested</input>"),
+            envelope.Replace(text, "<source_thread_id>other</source_thread_id>"),
+            envelope.Replace(text, "</codex_delegation>"),
+            envelope.Replace("</input>", ""),
+            envelope + envelope,
+            "before" + envelope,
+            envelope + "after"
+        }) {
+            incoming["output"] = broken;
+            Reject<RequestValidationException>(() => Prepare(), "ambiguous external message");
+        }
+        incoming["output"] = envelope;
+        foreach (string field in new[] { "role", "call_id", "extra", "internal_chat_message_metadata_passthrough" }) {
+            incoming[field] = null;
+            Reject<RequestValidationException>(() => Prepare(), "unexpected field " + field);
+            incoming.Remove(field);
+        }
+        foreach (string id in new[] { "fco_", "fco_space here", "other", "fco_1\n" }) {
+            incoming["id"] = id;
+            Reject<RequestValidationException>(() => Prepare(), "bad external id");
+        }
     }
 
     private static void CheckDesktopSearch() {

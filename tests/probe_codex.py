@@ -160,6 +160,7 @@ class RequestObservation:
     child_marker: bool
     parent_marker: bool
     wait_result: bool
+    external_notes: int
     status: int = 0
     error: str = ""
     completed: bool = False
@@ -211,6 +212,10 @@ def observe_request(request, request_bytes):
         resume_second=b"AMI_CASE_RESUME_SECOND" in histories,
         child_marker=b"AMI_CASE_CHILD" in histories,
         parent_marker=b"AMI_CASE_ROUTE_" in histories,
+        external_notes=sum(
+            item.get("namespace") == "codex_app" and item.get("name") == "send_message_to_thread"
+            and "call_id" not in item for item in calls
+        ),
         wait_result=any(
             item.get("call_id") == "wait" and b"CHILD_LOCAL_OK" in wire(item.get("output")) for item in calls
         ),
@@ -1014,6 +1019,44 @@ def saved_thread(binary, target, stats):
         }
 
 
+def external_message_thread(binary, target, stats):
+    from ami_regression_cases import external_event
+
+    with (
+        tempfile.TemporaryDirectory(prefix="ami-codex-note-") as tmp,
+        relay(target, cli_token=False) as server,
+    ):
+        env = config(Path(tmp), server, ALIAS, local_mcp=False)
+        # отдельный тестовый маркер нужен клиенту для чтения каталога
+        with (Path(tmp) / "config.toml").open("a", encoding="utf-8") as profile:
+            profile.write('experimental_bearer_token = "local-fixture"\n')
+        event = external_event(internal_chat_message_metadata_passthrough={"turn_id": "fixture", "create_time": 1.25})
+        before = request_count(stats)
+        with app_server(binary, env) as app:
+            thread = start_thread(app, env, ephemeral=False)
+            app.turn(thread, "AMI_CASE_TEXT before.")
+            try:
+                app.call("thread/inject_items", {"threadId": thread, "items": [event]})
+            except RpcRejected as error:
+                if error.code == -32601:
+                    return {"status": "unsupported"}
+                raise
+            # вставка проверяет чтение сохраненной истории, доставку проверяют в Desktop отдельно
+            for step in ("first", "second"):
+                _, texts, _ = app.turn(thread, "AMI_CASE_TEXT " + step)
+                require(texts == ["43"], "external_continuation")
+        with app_server(binary, env) as restarted:
+            resumed = restarted.call("thread/resume", {"threadId": thread, "cwd": str(env.cwd)})
+            require(resumed["thread"]["id"] == thread, "external_resume")
+            _, texts, _ = restarted.turn(thread, "AMI_CASE_TEXT resumed.")
+            require(texts == ["43"], "external_after_resume")
+        rows = server.snapshot()
+        count = request_count(stats) - before
+        require([row.external_notes for row in rows] == [0, 1, 1, 1], "external_history")
+        require(count == 4 and all(row.completed for row in rows), "external_posts")
+        return {"status": "passed", "provider_requests": count, "resumed": True}
+
+
 def run_codex(base_url, stats, binary=None, app_binary=None):
     """Return safe measurements. The caller supplies the already-running fixture."""
     try:
@@ -1030,6 +1073,7 @@ def run_codex(base_url, stats, binary=None, app_binary=None):
             "cli_with_catalog": available,
             "app_server": app_cases(app_binary, target, stats),
             "saved_thread": saved_thread(app_binary, target, stats),
+            "external_message": external_message_thread(app_binary, target, stats),
         }
     except ProbeFailure:
         raise

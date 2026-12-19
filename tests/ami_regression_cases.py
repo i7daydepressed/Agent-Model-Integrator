@@ -9,6 +9,10 @@ DIAGNOSTIC = "ami-fixture-diagnostic-006"
 HEADER_MARK = "ami-fixture-header-006"
 PRIVATE_ARGUMENT = "ami-fixture-argument-006"
 PARTIAL = "первый фрагмент"
+EXTERNAL_ID = "fco_01234567-89ab-4def-8123-456789abcdef"
+SOURCE_ID = "11111111-2222-4333-8444-555555555555"
+NOTE_TEXT = '  Заметка "Образец".\r\nСравниваем 3 < 4 && 4 > 1.  '
+
 TERMINALS = {"response.completed", "response.incomplete", "response.failed", "error", "response.error"}
 
 
@@ -23,9 +27,40 @@ def _discovery_ok(data):
     return sorted(names) == ["mcp__reg__get_value", "tool_search"] and results == ["s0", "s1"]
 
 
+def external_event(**changes):
+    event = {
+        "type": "function_call_output",
+        "namespace": "codex_app",
+        "name": "send_message_to_thread",
+        "id": EXTERNAL_ID,
+        "output": f"<codex_delegation>\n  <source_thread_id>{SOURCE_ID}</source_thread_id>\n"
+                  f"  <input>{NOTE_TEXT}</input>\n</codex_delegation>",
+    }
+    return dict(event, **changes)
+
+
+def _quoted_once(data, last):
+    messages = data["messages"]
+    if len(messages) != 3 or [m["role"] for m in messages] != ["user", "assistant", "user"]:
+        return False
+    content = messages[1].get("content", "")
+    prefix, _, quoted = content.partition("\n")
+    if "Цитата из другого чата" not in prefix or json.loads(quoted) != NOTE_TEXT:
+        return False
+    for marker in (EXTERNAL_ID, SOURCE_ID, "codex_delegation", "internal_chat_message_metadata", PRIVATE_ARGUMENT):
+        if marker.encode() in _wire(data):
+            return False
+    if last:
+        return data["tool_choice"] == "none" and messages[-1]["content"].startswith("Служебная отметка AMI.")
+    return data["tool_choice"] == "auto" and messages[-1]["content"] == "Следующий вопрос"
+
+
 def handle_regression(handler, mode, data):
     """Вызывать после проверки авторизации и разбора режима, до фильтра режимов."""
     if mode not in {
+        "REG_NOTE",
+        "REG_NOTE_LAST",
+        "REG_NOTE_COLLISION",
         "REG_LATE_ERROR",
         "REG_CALL_ERROR",
         "REG_AUTH",
@@ -80,6 +115,15 @@ def handle_regression(handler, mode, data):
         if mode == "REG_DUP_ARG":
             command["function"]["arguments"] = '{"key":1,"key":2}'
         chunk({"role": "assistant", "tool_calls": [command]})
+    elif mode == "REG_NOTE_COLLISION":
+        # коллизия во второй команде не должна выпустить первую
+        for index, identifier in enumerate(("first_call", EXTERNAL_ID)):
+            chunk({"tool_calls": [{"index": index, "id": identifier, "type": "function",
+                                   "function": {"name": "get_value", "arguments": "{}"}}]})
+        send_call = True
+    elif mode in ("REG_NOTE", "REG_NOTE_LAST"):
+        ok = _quoted_once(data, mode == "REG_NOTE_LAST")
+        chunk({"role": "assistant", "content": "MATCH" if ok else "CHANGED"})
     elif mode == "REG_EVENT_ERROR":
         handler.wfile.write(b"event: error\n")
         chunk({"role": "assistant", "content": DIAGNOSTIC})
@@ -149,7 +193,49 @@ def _history(*groups, mode="TEXT"):
     return request
 
 
+def _external_cases():
+    next_turn = {"role": "user", "content": "Следующий вопрос"}
+    for stream in (True, False):
+        event = external_event()
+        if stream:
+            event["internal_chat_message_metadata_passthrough"] = {"turn_id": PRIVATE_ARGUMENT, "create_time": 1.25}
+        for last in (True, False):
+            mode = "REG_NOTE_LAST" if last else "REG_NOTE"
+            request = _request(mode, tools=[_function()], stream=stream)
+            request["input"].append(event)
+            if not last:
+                request["input"].append(next_turn)
+            yield f"quote_{mode}_{stream}", request, "match"
+        unsolicited = _request("REG_CHOICE_NONE", tools=[_function()], stream=stream)
+        unsolicited["input"].append(event)
+        yield f"quote_unsolicited_{stream}", unsolicited, "failed" if stream else "failed_json"
+        collision = _request("REG_NOTE_COLLISION", tools=[_function()], stream=stream)
+        collision["input"].extend([event, next_turn])
+        yield f"quote_collision_{stream}", collision, "failed" if stream else "failed_json"
+
+    call = dict(type="function_call", call_id="a", name="get_value", arguments="{}")
+    result = dict(type="function_call_output", call_id="a", output="ok")
+    for name, events in {
+        "unknown_name": [external_event(name="unknown")],
+        "unknown_namespace": [external_event(namespace="unknown")],
+        "missing_id": [{k: v for k, v in external_event().items() if k != "id"}],
+        "empty_call": [external_event(call_id="")],
+        "null_call": [external_event(call_id=None)],
+        "orphan": [external_event(call_id="not_called")],
+        "broken": [external_event(output=PRIVATE_ARGUMENT)],
+        "duplicate": [external_event(), external_event()],
+        "pending": [call, external_event(), result],
+        "parallel": [call, dict(call, call_id="b"), result, external_event(), dict(result, call_id="b")],
+        "conflict_before": [dict(call, call_id=EXTERNAL_ID), dict(result, call_id=EXTERNAL_ID), external_event()],
+        "conflict_after": [external_event(), dict(call, call_id=EXTERNAL_ID), dict(result, call_id=EXTERNAL_ID)],
+    }.items():
+        request = _request()
+        request["input"].extend(events)
+        yield "note_" + name, request, "invalid"
+
+
 def _cases():
+    yield from _external_cases()
     for mode in ("BADCALL", "UNKNOWN", "DUPLICATE", "REG_CALL_ERROR", "REG_CHOICE_NONE"):
         options = {"tools": [_function()]}
         if mode == "REG_CHOICE_NONE":
@@ -194,7 +280,7 @@ def _cases():
     conflict = _group()
     conflict["tools"][0]["parameters"]["properties"]["key"]["type"] = "integer"
     yield "conflicting_search_results", _history(_group(), conflict), "invalid"
-    yield "same_search_results", _history(_group(), _group(), mode="REG_DISCOVERED"), "dedup"
+    yield "same_search_results", _history(_group(), _group(), mode="REG_DISCOVERED"), "match"
     # 65 × 4096 байт описаний после разворачивания группы, исходное тело меньше 32 КиБ
     large = _group(members=65, symbols=2048)
     yield "inline_multiplier", _request(tools=[large]), "limit"
@@ -273,7 +359,7 @@ def _events(text):
 def _no_call(value):
     # проверяем также команды внутри response.failed.response.output
     if isinstance(value, str):
-        for marker in (DIAGNOSTIC, HEADER_MARK, PRIVATE_ARGUMENT, "ami-internal-synthetic-diagnostic"):
+        for marker in (DIAGNOSTIC, HEADER_MARK, PRIVATE_ARGUMENT, EXTERNAL_ID, SOURCE_ID, "ami-internal-synthetic-diagnostic"):
             _check(marker not in value, "decoded_marker")
     elif isinstance(value, list):
         for item in value:
@@ -287,7 +373,7 @@ def _no_call(value):
 
 
 def _verify(status, headers, text, expectation, streaming):
-    for marker in (DIAGNOSTIC, HEADER_MARK, PRIVATE_ARGUMENT, "ami-internal-synthetic-diagnostic"):
+    for marker in (DIAGNOSTIC, HEADER_MARK, PRIVATE_ARGUMENT, EXTERNAL_ID, SOURCE_ID, "ami-internal-synthetic-diagnostic"):
         _check(marker not in text and marker not in str(headers), "fixture_marker")
     kind = headers.get_content_type()
     if expectation in {"invalid", "limit", "401", "403", "failed_json"}:
@@ -311,7 +397,7 @@ def _verify(status, headers, text, expectation, streaming):
         reply = events[-1]["response"]
         _check(events[0]["response"]["id"] == reply["id"], "response_identity")
         deltas = "".join(event["delta"] for event in events if event["type"] == "response.output_text.delta")
-        expected = {"late": PARTIAL, "incomplete": "4", "dedup": "MATCH", "text": "43"}.get(expectation, "")
+        expected = {"late": PARTIAL, "incomplete": "4", "match": "MATCH", "text": "43"}.get(expectation, "")
         _check(deltas == expected, "delta_text")
     else:
         _check(kind == "application/json", "expected_json")
@@ -325,7 +411,7 @@ def _verify(status, headers, text, expectation, streaming):
     if final == "incomplete":
         _check(reply["incomplete_details"]["reason"] == "max_output_tokens", "length_reason")
     content = "".join(part["text"] for item in reply["output"] for part in item.get("content", []))
-    expected = {"incomplete": "4", "dedup": "MATCH", "text": "43"}[expectation]
+    expected = {"incomplete": "4", "match": "MATCH", "text": "43"}[expectation]
     _check(content == expected, "snapshot_text")
 
 
