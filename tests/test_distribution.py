@@ -12,8 +12,9 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ElementTree
 import zipfile
+from unittest.mock import patch
 
-from tools.package import FILES, PRIVATE, ROOT, export
+from tools.package import FILES, PRIVATE, ROOT, export, sources
 
 
 class DistributionTests(unittest.TestCase):
@@ -71,7 +72,59 @@ class DistributionTests(unittest.TestCase):
                 documented.append((parent / name).as_posix())
         self.assertCountEqual(documented, [name for name in FILES if name.endswith(".cs")])
 
+    @unittest.skipUnless(os.name == "posix", "Requires symbolic links")
+    def test_package_rejects_symlinked_archived_document(self):
+        name = "docs/v0.1.0/AMI_v0.1.0_TZ.md"
+        with tempfile.TemporaryDirectory() as tmp, patch("tools.package.FILES", (name,)):
+            root = Path(tmp).resolve()
+            document = root / name
+            document.parent.mkdir(parents=True)
+            outside = root / "outside"
+            outside.mkdir()
+            target = outside / document.name
+            target.write_text("fixture\n")
+
+            document.symlink_to(target)
+            with self.assertRaisesRegex(ValueError, "Missing or symlinked source"):
+                sources(root)
+
+            document.unlink()
+            document.parent.rmdir()
+            document.parent.symlink_to(outside, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "Missing or symlinked source"):
+                sources(root)
+
+    @unittest.skipUnless(shutil.which("git"), "Requires Git")
+    def test_git_separates_version_documents_and_private_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copyfile(ROOT / ".gitignore", root / ".gitignore")
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            for name, ignored in (
+                ("docs/v0.0.1/initial_to_v0.0.1_migration.md", False),
+                ("docs/v0.1.0/AMI_v0.1.0_TZ.md", False),
+                ("docs/v0.1.0/other.md", False),
+                ("docs/v0.1.0/.env", True),
+                ("docs/codex/ai_work_log.md", True),
+                ("docs/codex/impl_notes.md", True),
+                ("docs/private.txt", True),
+                (".env", True),
+            ):
+                with self.subTest(name=name):
+                    result = subprocess.run(
+                        ["git", "-c", "core.excludesFile=" + os.devnull,
+                         "check-ignore", "--quiet", "--no-index", "--", name],
+                        cwd=root,
+                    )
+                    self.assertEqual(result.returncode, 0 if ignored else 1)
+
     def test_release_has_migration_makefile_and_matching_checksum(self):
+        archived_docs = (
+            "docs/v0.0.1/initial_to_v0.0.1_migration.md",
+            "docs/v0.1.0/AMI_v0.0.1_to_v0.1.0_migration.md",
+            "docs/v0.1.0/AMI_v0.1.0_TZ.md",
+            "docs/v0.1.0/AMI_v0.1.0_package_plan.md",
+        )
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             destination = Path(tmp)
             export(destination)
@@ -84,21 +137,17 @@ class DistributionTests(unittest.TestCase):
             with zipfile.ZipFile(archive) as bundle:
                 self.assertTrue(all(name.startswith("AgentModelIntegrator/") for name in bundle.namelist()))
                 paths = {name.removeprefix("AgentModelIntegrator/") for name in bundle.namelist()}
-                for name in (
-                    "AGENTS.md",
-                    "HOW_IT_WORKS.md",
-                    "initial_to_v0.0.1_migration.md",
-                    "AMI_v0.0.1_to_v0.1.0_migration.md",
-                    "AMI_v0.1.0_TZ.md",
-                    "AMI_v0.1.0_package_plan.md",
-                    "Makefile",
-                    ".env.example",
-                ):
-                    self.assertEqual(bundle.read("AgentModelIntegrator/" + name), (ROOT / name).read_bytes())
+                self.assertEqual(len(bundle.namelist()), len(paths))
+                self.assertEqual(paths, set(FILES))
+                self.assertEqual({path for path in paths if path.startswith("docs/")}, set(archived_docs))
+                for name in ("AGENTS.md", "HOW_IT_WORKS.md", "Makefile", ".env.example", *archived_docs):
+                    data = (ROOT / name).read_bytes()
+                    self.assertEqual(bundle.read("AgentModelIntegrator/" + name), data)
+                    self.assertEqual((destination / "AgentModelIntegrator" / name).read_bytes(), data)
                 self.assertNotIn(".env", paths)
-                self.assertFalse(any(p.startswith((".git/", "docs/", "RELEASE-")) for p in paths))
+                self.assertFalse(any(p.startswith((".git/", "RELEASE-")) for p in paths))
                 ignore_rules = bundle.read("AgentModelIntegrator/.gitignore").decode().splitlines()
-                self.assertIn("docs/", ignore_rules)
+                self.assertIn("/docs/*", ignore_rules)
             with tempfile.TemporaryDirectory() as second:
                 export(Path(second))
                 self.assertEqual(archive.read_bytes(), (Path(second) / archive.name).read_bytes())

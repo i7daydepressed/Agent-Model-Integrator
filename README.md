@@ -27,4 +27,4 @@ AMI сообщает Codex рабочее окно **950 000** токенов. �
 
 Оптимальный порог для GigaChat мы не измеряли. Если важнее дольше сохранять исходную переписку, задайте `AMI_COMPACTION_MODE=auto` в `.env`. На проверенной версии Codex порог тогда составил **900 000**. [Как это работает и как применить настройку](HOW_IT_WORKS.md#context).
 
-[Как работает AMI](HOW_IT_WORKS.md) · [Карта классов](HOW_IT_WORKS.md#architecture) · [Сжатие истории](HOW_IT_WORKS.md#context) · [Безопасность](HOW_IT_WORKS.md#security) · [Команды](HOW_IT_WORKS.md#commands) · [Решение проблем](HOW_IT_WORKS.md#troubleshooting) · [Переход к v0.1.0](AMI_v0.0.1_to_v0.1.0_migration.md)
+[Как работает AMI](HOW_IT_WORKS.md) · [Карта классов](HOW_IT_WORKS.md#architecture) · [Сжатие истории](HOW_IT_WORKS.md#context) · [Безопасность](HOW_IT_WORKS.md#security) · [Команды](HOW_IT_WORKS.md#commands) · [Решение проблем](HOW_IT_WORKS.md#troubleshooting) · [Переход к v0.1.0](docs/v0.1.0/AMI_v0.0.1_to_v0.1.0_migration.md)

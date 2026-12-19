@@ -10,7 +10,10 @@ dist/
 *.pem
 *.key
 .codex/
-docs/
+# Публичные архивы версий, остальные материалы остаются локальными
+/docs/*
+!/docs/v0.0.1/
+!/docs/v0.1.0/
 .pytest_cache/
 config.toml
 *.config.toml
