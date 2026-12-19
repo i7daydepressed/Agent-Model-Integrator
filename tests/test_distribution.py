@@ -119,6 +119,12 @@ class DistributionTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0 if ignored else 1)
 
     def test_release_has_migration_makefile_and_matching_checksum(self):
+        active_docs = (
+            "AMI_v0.1.0_to_v0.1.5_migration.md",
+            "AMI_v0.1.5_TZ.md",
+            "AMI_v0.1.5_package_plan.md",
+            "AMI_v0.1.5_research.md",
+        )
         archived_docs = (
             "docs/v0.0.1/initial_to_v0.0.1_migration.md",
             "docs/v0.1.0/AMI_v0.0.1_to_v0.1.0_migration.md",
@@ -140,7 +146,9 @@ class DistributionTests(unittest.TestCase):
                 self.assertEqual(len(bundle.namelist()), len(paths))
                 self.assertEqual(paths, set(FILES))
                 self.assertEqual({path for path in paths if path.startswith("docs/")}, set(archived_docs))
-                for name in ("AGENTS.md", "HOW_IT_WORKS.md", "Makefile", ".env.example", *archived_docs):
+                self.assertEqual({path for path in paths if path.startswith("AMI_")}, set(active_docs))
+                common = ("README.md", "AGENTS.md", "HOW_IT_WORKS.md", "Makefile", ".env.example")
+                for name in (*common, *active_docs, *archived_docs):
                     data = (ROOT / name).read_bytes()
                     self.assertEqual(bundle.read("AgentModelIntegrator/" + name), data)
                     self.assertEqual((destination / "AgentModelIntegrator" / name).read_bytes(), data)
