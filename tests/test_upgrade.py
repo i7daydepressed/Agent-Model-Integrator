@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -9,6 +11,150 @@ import unittest
 from unittest.mock import patch
 
 from tools import upgrade
+
+
+class SettingsMigrationTests(unittest.TestCase):
+    secret = "fixture-GIGABRIDGE_PORT-only"
+    key = f"CLOUD_RU_API_KEY={secret}\r\n".encode()
+    legacy = key + b"GIGABRIDGE_PORT=4100\n"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = self.root / ".env"
+        self.enterContext(patch.object(upgrade, "ROOT", self.root))
+        runner = self.enterContext(patch.object(upgrade.subprocess, "run", wraps=subprocess.run))
+        self.addCleanup(self.check_local_commands, runner)
+
+    def check_local_commands(self, runner):
+        for call in runner.call_args_list:
+            self.assertEqual(call.args[0][0], "/usr/bin/xattr")
+            self.assertNotIn(self.secret, repr(call.args[0]))
+
+    def write_settings(self, data, mode=0o600):
+        self.path.write_bytes(data)
+        self.path.chmod(mode)
+
+    def snapshot(self):
+        files = {}
+        for path in self.root.iterdir():
+            info = path.lstat()
+            files[path.name] = (info.st_ino, info.st_mode, info.st_mtime_ns, path.read_bytes())
+        return files
+
+    def assert_refused(self, error=upgrade.UpdateError):
+        before = self.snapshot()
+        with self.assertRaises(error) as caught:
+            upgrade.migrate_settings()
+        self.assertNotIn(self.secret, str(caught.exception))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_only_field_names_change_and_repeat_is_read_only(self):
+        header = "  # порт GIGABRIDGE_PORT и GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT\r\n".encode()
+        header += self.key + b"\r\nCOMPOSE_PROJECT_NAME=fixture_01\r\n"
+        tail = b"AMI_UID=501\r\nAMI_COMPACTION_MODE=manual"
+        original = (
+            header + b"  GIGABRIDGE_PORT = '4100'  \r\n"
+            b"GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT=\"0258000\"\r\n" + tail
+        )
+        expected = header + b"  AMI_PORT = '4100'  \r\nAMI_AUTO_COMPACT_TOKEN_LIMIT=\"0258000\"\r\n" + tail
+        for mode in (0o600, 0o400):
+            with self.subTest(mode=oct(mode)):
+                self.write_settings(original, mode)
+                self.assertIs(upgrade.migrate_settings(), True)
+                self.assertEqual(self.path.read_bytes(), expected)
+                self.assertEqual(self.path.stat().st_mode & 0o777, mode)
+                self.assertEqual(list(self.root.iterdir()), [self.path])
+                before = self.snapshot()
+                self.assertIs(upgrade.migrate_settings(), False)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_partial_migration_at_valid_limits(self):
+        for port, threshold, old_name in ((1024, 1, b"PORT"), (65535, 900000, b"AUTO_COMPACT_TOKEN_LIMIT")):
+            with self.subTest(port=port):
+                expected = self.key + f"AMI_PORT={port}\nAMI_AUTO_COMPACT_TOKEN_LIMIT={threshold}\n".encode()
+                self.write_settings(expected.replace(b"AMI_" + old_name, b"GIGABRIDGE_" + old_name))
+                self.assertIs(upgrade.migrate_settings(), True)
+                self.assertEqual(self.path.read_bytes(), expected)
+
+    def test_alias_conflict_even_with_equal_values(self):
+        for field in ("PORT", "AUTO_COMPACT_TOKEN_LIMIT"):
+            for value in (4100, 4200):
+                old = f"GIGABRIDGE_{field}=4100\n".encode()
+                new = f"AMI_{field}={value}\n".encode()
+                for pair in (old + new, new + old):
+                    with self.subTest(pair=pair):
+                        self.write_settings(self.key + pair)
+                        self.assert_refused()
+
+    def test_invalid_values_under_either_name(self):
+        invalid = {
+            "PORT": ("", "1023", "65536", "+4100", "４１００", "9" * 5000),
+            "AUTO_COMPACT_TOKEN_LIMIT": ("", "0", "900001", "auto", "2e5"),
+        }
+        for field, values in invalid.items():
+            for prefix in ("AMI_", "GIGABRIDGE_"):
+                for value in values:
+                    with self.subTest(field=prefix + field, value=value[:10]):
+                        self.write_settings(self.key + f"{prefix}{field}={value}\n".encode())
+                        self.assert_refused()
+
+    def test_damaged_or_ambiguous_settings(self):
+        for data in (
+            b"GIGABRIDGE_PORT=4100\n",
+            self.legacy.replace(b"\r\n", b" invalid\r\n"),
+            self.legacy + self.key,
+            self.legacy + b"GIGABRIDGE_PORT=4100",
+            self.legacy + b"AMI_UID=0",
+            self.legacy + b"COMPOSE_FILE=other.yaml",
+            self.legacy + b"AMI_COMPACTION_MODE",
+            self.legacy + b"#\xff",
+            self.legacy + b"#" * 32768,
+        ):
+            with self.subTest(suffix=data[-20:]):
+                self.write_settings(data)
+                self.assert_refused()
+
+    def test_unsafe_permissions_and_links(self):
+        for mode in (0o644, 0o620):
+            with self.subTest(mode=oct(mode)):
+                self.write_settings(self.legacy, mode)
+                self.assert_refused()
+        self.write_settings(self.legacy)
+        target = self.path.rename(self.root / "original")
+        self.path.symlink_to(target)
+        self.assert_refused()
+        self.path.unlink()
+        os.link(target, self.path)
+        self.assert_refused()
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS file provider")
+    def test_mac_sync_exclusion_survives_replacement(self):
+        self.write_settings(self.legacy)
+        attribute = "com.apple.fileprovider.ignore#P"
+        subprocess.run(["/usr/bin/xattr", "-w", attribute, "1", self.path], check=True)
+        self.assertTrue(upgrade.migrate_settings())
+        actual = subprocess.check_output(["/usr/bin/xattr", "-p", attribute, self.path])
+        self.assertEqual(actual.strip(), b"1")
+
+    def test_metadata_error_leaves_original(self):
+        self.write_settings(self.legacy)
+        with patch.object(upgrade, "preserve_sync_exclusion", side_effect=upgrade.UpdateError("fixture")):
+            self.assert_refused()
+
+    def test_failed_replacement_leaves_only_original(self):
+        self.write_settings(self.legacy)
+        with patch.object(upgrade.os, "replace", side_effect=PermissionError):
+            self.assert_refused((OSError, upgrade.UpdateError))
+
+    def test_concurrent_edit_is_preserved(self):
+        self.write_settings(self.legacy)
+        edited = self.legacy + b"AMI_UID=502\n"
+        with patch.object(upgrade.os, "fsync", side_effect=lambda fd: self.path.write_bytes(edited)):
+            with self.assertRaises(upgrade.UpdateError) as caught:
+                upgrade.migrate_settings()
+        self.assertNotIn(self.secret, str(caught.exception))
+        self.assertEqual(self.path.read_bytes(), edited)
+        self.assertEqual(list(self.root.iterdir()), [self.path])
 
 
 class UpdateGuardTests(unittest.TestCase):

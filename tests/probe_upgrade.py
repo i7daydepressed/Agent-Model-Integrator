@@ -133,13 +133,34 @@ def run(folder, length):
             target.parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / relative, target)
 
-        settings.write_bytes(saved + b"AMI_AUTO_COMPACT_TOKEN_LIMIT=258000\n")
-        update("check", expect=1)
-        check(current() == original, "Конфликт порога повлиял на прежний контейнер")
+        for name, addition in (
+            ("порта", b"AMI_PORT=4080\n"),
+            ("порога", b"AMI_AUTO_COMPACT_TOKEN_LIMIT=258000\n"),
+        ):
+            conflict = saved + addition
+            settings.write_bytes(conflict)
+            update("migrate-settings", expect=1)
+            check(settings.read_bytes() == conflict and current() == original,
+                  f"Конфликт {name} изменил файл настроек или прежнюю службу")
+
+        settings.write_bytes(saved)
+        expected_settings = saved.replace(b"\nGIGABRIDGE_PORT=", b"\nAMI_PORT=", 1).replace(
+            b"\nGIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT=", b"\nAMI_AUTO_COMPACT_TOKEN_LIMIT=", 1
+        )
+        update("migrate-settings")
+        check(settings.read_bytes() == expected_settings and current() == original,
+              "Перенос изменил данные помимо имён настроек или прежнюю службу")
+        saved = expected_settings
+        update("migrate-settings")
+        check(settings.read_bytes() == saved and current() == original,
+              "Повтор переноса изменил файл настроек или прежнюю службу")
+
         settings.write_bytes(saved + b"AMI_COMPACTION_MODE=AUTO\n")
         message = update("check", expect=1)
         check(b"AMI_COMPACTION_MODE" in message and current() == original, "Неверный режим повлиял на прежний контейнер")
-        settings.write_bytes(saved + b"AMI_COMPACTION_MODE=auto\nAMI_AUTO_COMPACT_TOKEN_LIMIT=bad\n")
+        bad_threshold = saved.replace(b"\nAMI_AUTO_COMPACT_TOKEN_LIMIT=208000\n",
+                                      b"\nAMI_AUTO_COMPACT_TOKEN_LIMIT=bad\n", 1)
+        settings.write_bytes(bad_threshold + b"AMI_COMPACTION_MODE=auto\n")
         message = update("check", expect=1)
         check(b"AMI_AUTO_COMPACT_TOKEN_LIMIT" in message and current() == original,
               "Режим auto перестал проверять ручной порог для возврата")
@@ -219,7 +240,7 @@ except UpdateError as error:
         check(settings.read_bytes() == saved and not Path(env["CODEX_HOME"]).exists(), "Затронуты настройки")
         print(
             f"PASS: {length} символов, режим {'auto' if length == 32 else 'manual по умолчанию'}, "
-            f"отказ до замены, обновление, повтор и откат, "
+            f"перенос настроек, отказ до замены, обновление, повтор и откат, "
             f"служба остановлена перед возвратом = {length == 32}, раздельные тома = {b'AMI_UID=' in saved}"
         )
     finally:

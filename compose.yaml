@@ -6,11 +6,11 @@ services:
     restart: "${CLOUD_RU_API_KEY:+unless-stopped}"
     stop_grace_period: 15s
     ports:
-      - "127.0.0.1:${AMI_PORT:-${GIGABRIDGE_PORT:-4080}}:${AMI_PORT:-${GIGABRIDGE_PORT:-4080}}"
+      - "127.0.0.1:${AMI_PORT:-4080}:${AMI_PORT:-4080}"
     environment:
-      AMI_PORT: "${AMI_PORT:-${GIGABRIDGE_PORT:-4080}}"
+      AMI_PORT: "${AMI_PORT:-4080}"
       AMI_COMPACTION_MODE: "${AMI_COMPACTION_MODE-manual}"
-      AMI_AUTO_COMPACT_TOKEN_LIMIT: "${AMI_AUTO_COMPACT_TOKEN_LIMIT-${GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT-258000}}"
+      AMI_AUTO_COMPACT_TOKEN_LIMIT: "${AMI_AUTO_COMPACT_TOKEN_LIMIT-258000}"
     secrets:
       - source: ami_settings
         target: ami.env

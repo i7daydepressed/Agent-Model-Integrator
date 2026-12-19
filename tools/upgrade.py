@@ -1,4 +1,4 @@
-"""Проверяет и обновляет работающую установку v0.0.1 без смены локального URL."""
+"""Проверяет и переносит настройки AMI, обновляет v0.0.1 без смены локального URL."""
 
 import argparse
 import hashlib
@@ -11,6 +11,7 @@ import secrets
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from urllib.parse import urlsplit
@@ -164,7 +165,13 @@ def check_listener(table, port, threshold, mode="manual"):
             )
 
 
-def fingerprint(path):
+PREVIOUS_FIELDS = {
+    "GIGABRIDGE_PORT": "AMI_PORT",
+    "GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT": "AMI_AUTO_COMPACT_TOKEN_LIMIT",
+}
+
+
+def read_settings(path):
     info = path.lstat()
     require(
         stat.S_ISREG(info.st_mode)
@@ -181,36 +188,96 @@ def fingerprint(path):
             os.path.samestat(info, os.fstat(stream.fileno())) and len(contents) == info.st_size,
             "Файл .env был заменён при чтении.",
         )
+    try:
+        text = contents.decode("utf-8")
+    except UnicodeDecodeError:
+        raise UpdateError("Используйте UTF-8 для .env.") from None
     allowed = {
         "CLOUD_RU_API_KEY",
         "COMPOSE_PROJECT_NAME",
-        "GIGABRIDGE_PORT",
-        "GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT",
         "AMI_PORT",
         "AMI_AUTO_COMPACT_TOKEN_LIMIT",
         "AMI_COMPACTION_MODE",
         "AMI_UID",
     }
-    for line in contents.decode("utf-8").splitlines():
-        line = line.strip()
-        if line and not line.startswith("#"):
-            name, separator, value = line.partition("=")
-            name = name.strip()
-            require(separator and name in allowed, "Файл .env должен содержать только параметры AMI.")
-            allowed.remove(name)
-            value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-                value = value[1:-1]
-            if name == "CLOUD_RU_API_KEY":
-                require(
-                    re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,8192}", value), "Проверьте значение ключа в .env."
-                )
-            if name == "AMI_COMPACTION_MODE":
-                compaction_mode(value)
-            if name == "AMI_UID":
-                require(re.fullmatch("[1-9][0-9]{0,9}", value), "Нужен положительный числовой AMI_UID.")
-    require("CLOUD_RU_API_KEY" not in allowed, "Не задан ключ Cloud.ru.")
-    return (info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns, hashlib.sha256(contents).digest())
+    updated = []
+    seen = set()
+    for raw in text.splitlines(keepends=True):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            updated.append(raw)
+            continue
+        name, separator, value = line.partition("=")
+        name = name.strip()
+        target = PREVIOUS_FIELDS.get(name, name)
+        require(separator and target in allowed, "Файл .env должен содержать только параметры AMI.")
+        require(target not in seen, f"Задайте {target} только один раз. Проверьте новые и прежние имена.")
+        seen.add(target)
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if target == "CLOUD_RU_API_KEY":
+            require(re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,8192}", value), "Проверьте значение ключа в .env.")
+        elif target == "AMI_COMPACTION_MODE":
+            compaction_mode(value)
+        elif target == "AMI_AUTO_COMPACT_TOKEN_LIMIT":
+            compaction_threshold(value)
+        elif target == "AMI_PORT":
+            digits = value.lstrip("0")
+            require(
+                re.fullmatch("[0-9]{1,5}", digits) and 1024 <= int(digits) <= 65535,
+                "AMI_PORT должен быть числом от 1024 до 65535.",
+            )
+        elif target == "AMI_UID":
+            require(re.fullmatch("[1-9][0-9]{0,9}", value), "Нужен положительный числовой AMI_UID.")
+        # меняем только имя слева от первого знака равенства
+        updated.append(raw.replace(name, target, 1))
+    require("CLOUD_RU_API_KEY" in seen, "Не задан ключ Cloud.ru.")
+    stamp = (info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns, hashlib.sha256(contents).digest())
+    result = "".join(updated)
+    return stamp, result.encode("utf-8") if result != text else None
+
+
+def fingerprint(path):
+    stamp, updated = read_settings(path)
+    require(updated is None, "Сначала перенесите прежние имена настроек командой make migrate-settings.")
+    return stamp
+
+
+def preserve_sync_exclusion(source, temporary):
+    # при замене файла macOS не переносит признак исключения из синхронизации
+    if sys.platform != "darwin":
+        return
+    attribute = "com.apple.fileprovider.ignore#P"
+    tool = "/usr/bin/xattr"
+    if attribute.encode() not in command(tool, str(source)).splitlines():
+        return
+    require(command(tool, "-p", attribute, str(source)) == b"1", "Проверьте атрибут синхронизации .env.")
+    command(tool, "-w", attribute, "1", str(temporary))
+    require(command(tool, "-p", attribute, str(temporary)) == b"1", "Не удалось сохранить атрибут .env.")
+
+
+def migrate_settings():
+    path = ROOT / ".env"
+    stamp, updated = read_settings(path)
+    if updated is None:
+        return False
+
+    # файл доступен только владельцу, исходная версия остается на месте до атомарной замены
+    handle, name = tempfile.mkstemp(dir=ROOT, prefix=".ami-settings-")
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            preserve_sync_exclusion(path, name)
+            stream.write(updated)
+            stream.flush()
+            os.fchmod(stream.fileno(), stat.S_IMODE(stamp[2]))
+            os.fsync(stream.fileno())
+        fingerprint(Path(name))
+        require(read_settings(path)[0] == stamp, ".env изменился во время переноса. Проверьте настройки.")
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+    return True
 
 
 def check_files():
@@ -570,9 +637,16 @@ class Installation:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("check", "upgrade", "rollback"))
+    parser.add_argument("operation", choices=("check", "upgrade", "rollback", "migrate-settings", "check-settings"))
     args = parser.parse_args()
     try:
+        if args.operation == "check-settings":
+            fingerprint(ROOT / ".env")
+            return 0
+        if args.operation == "migrate-settings":
+            changed = migrate_settings()
+            print("Имена в .env обновлены. Контейнер не перезапускался." if changed else "Настройки уже используют AMI.")
+            return 0
         installation = Installation(recover=args.operation == "rollback")
         if args.operation == "rollback":
             installation.verify_unchanged()
@@ -584,7 +658,10 @@ def main():
         print(error, file=sys.stderr)
         return 1
     except (OSError, ValueError, KeyError, IndexError, TypeError, http.client.HTTPException):
-        print("Проверьте версию, пометки проекта, права и локальный порт. Том не удалён.", file=sys.stderr)
+        if args.operation in ("migrate-settings", "check-settings"):
+            print("Проверьте наличие и права .env в каталоге проекта.", file=sys.stderr)
+        else:
+            print("Проверьте версию, пометки проекта, права и локальный порт. Том не удалён.", file=sys.stderr)
         return 1
     return 0
 

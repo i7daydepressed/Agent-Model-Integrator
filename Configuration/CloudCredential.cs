@@ -39,9 +39,8 @@ internal static class CloudCredential {
                 if (key.Length is < 1 or > 8192 || !key.All(IsBearerCharacter)) {
                     throw new InvalidDataException();
                 }
-            } else if (name is not ("AMI_PORT" or "AMI_COMPACTION_MODE" or "AMI_AUTO_COMPACT_TOKEN_LIMIT" or "AMI_UID" or
-                                    "GIGABRIDGE_PORT" or "GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT" or
-                                    "COMPOSE_PROJECT_NAME")) {
+            } else if (name is not ("AMI_PORT" or "AMI_COMPACTION_MODE" or "AMI_AUTO_COMPACT_TOKEN_LIMIT" or
+                                    "AMI_UID" or "COMPOSE_PROJECT_NAME")) {
                 // не использовать общий файл с паролями других служб
                 throw new InvalidDataException();
             }

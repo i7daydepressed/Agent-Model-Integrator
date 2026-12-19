@@ -208,8 +208,17 @@ internal static class UnitTests {
 
     private static void CheckCredentials() {
         const string field = "CLOUD_RU_API_KEY=";
-        Require(CloudCredential.Parse(["# key", field + "'fixture'", "AMI_PORT=4080"]) == "fixture", "private value");
-        Require(CloudCredential.Parse([field + "fixture", "GIGABRIDGE_PORT=4080"]) == "fixture", "old port");
+        Require(CloudCredential.Parse([
+            "# key",
+            field + "'fixture'",
+            "AMI_PORT=4080",
+            "AMI_COMPACTION_MODE=manual",
+            "AMI_AUTO_COMPACT_TOKEN_LIMIT=258000"
+        ]) == "fixture", "private value with AMI settings");
+        Reject<InvalidDataException>(
+            () => CloudCredential.Parse([field + "fixture", "GIGABRIDGE_PORT=4080"]), "old port");
+        Reject<InvalidDataException>(
+            () => CloudCredential.Parse([field + "fixture", "GIGABRIDGE_AUTO_COMPACT_TOKEN_LIMIT=258000"]), "old limit");
         foreach (string[] lines in new string[][] { [], [field], [field + "a", field + "b"], [field + "a b"],
                      [field + "a", "OTHER_KEY=b"], [field + "$FROM_ENV"], [field + "a\nb"], [field + "x", "bad"] }) {
             Reject<InvalidDataException>(() => CloudCredential.Parse(lines), "bad credential");

@@ -200,6 +200,24 @@ class MakeTests(unittest.TestCase):
         self.assertEqual(self.env_file.read_bytes(), existing)
         self.assertNotIn(b"local-test-fixture", repeated.stdout + repeated.stderr)
 
+    def test_legacy_env_refuses_make_start_before_compose(self):
+        (self.root / "tools").mkdir()
+        shutil.copyfile(ROOT / "tools/upgrade.py", self.root / "tools/upgrade.py")
+        old = b"CLOUD_RU_API_KEY=fixture-private\nGIGABRIDGE_PORT=4100\n"
+        self.env_file.write_bytes(old)
+        self.env_file.chmod(0o600)
+        for target in ("up", "restart", "rebuild", "cli", "desktop"):
+            with self.subTest(target=target):
+                result = self.make(target)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"make migrate-settings", result.stderr)
+                self.assertNotIn(b"fixture-private", result.stdout + result.stderr)
+                self.assertNotIn(b"docker compose", result.stdout)
+                self.assertEqual(self.env_file.read_bytes(), old)
+        self.assertEqual(self.make("migrate-settings").returncode, 0)
+        self.assertEqual(self.make("check-settings").returncode, 0)
+        self.assertEqual(self.env_file.read_bytes(), old.replace(b"GIGABRIDGE_PORT", b"AMI_PORT"))
+
     def test_init_rejects_a_dangling_symlink(self):
         target = self.root / "outside"
         self.env_file.symlink_to(target)

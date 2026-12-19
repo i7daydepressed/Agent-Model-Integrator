@@ -9,7 +9,7 @@ APP_SERVER ?= $(if $(wildcard $(BUNDLED)),$(BUNDLED),$(CLI))
 AMI := docker compose exec -T bridge ami
 
 .PHONY: help init desktop cli up down restart rebuild status logs health config
-.PHONY: upgrade-check upgrade rollback smoke smoke-tools smoke-search
+.PHONY: check-settings migrate-settings upgrade-check upgrade rollback smoke smoke-tools smoke-search
 .PHONY: test test-unit test-dotnet test-compose test-codex test-upgrade check package
 
 help: ## Показать команды
@@ -36,6 +36,9 @@ desktop: up ## Добавить провайдера в Codex Desktop
 cli: up ## Создать профиль для codex --profile ami
 	@$(PYTHON) -B tools/connect_codex.py cli
 
+migrate-settings: ## Перенести имена порта и порога в .env без остановки контейнера
+	@$(PYTHON) -B tools/upgrade.py migrate-settings
+
 ##@ Обновление работающей установки v0.0.1
 upgrade-check: ## Проверить новую сборку без остановки прежней
 	@$(PYTHON) -B tools/upgrade.py check
@@ -47,16 +50,19 @@ rollback: ## Вернуть локальный образ v0.0.1, в нём ес
 	@$(PYTHON) -B tools/upgrade.py rollback
 
 ##@ Управление службой
-up: ## Запустить и дождаться готовности
+check-settings: ## Проверить .env до пересоздания контейнера
+	@$(PYTHON) -B tools/upgrade.py check-settings
+
+up: check-settings ## Запустить и дождаться готовности
 	docker compose up -d --wait
 
 down: ## Остановить службу и сохранить том с адресом
 	docker compose down
 
-restart: ## Пересоздать контейнер после смены ключа или порога
+restart: check-settings ## Пересоздать контейнер после смены ключа или порога
 	docker compose up -d --force-recreate --wait
 
-rebuild: ## Пересобрать текущую версию после изменения исходников
+rebuild: check-settings ## Пересобрать текущую версию после изменения исходников
 	docker compose up -d --build --wait
 
 status: ## Показать состояние
