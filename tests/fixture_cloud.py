@@ -5,10 +5,11 @@ import json
 import hashlib
 from pathlib import Path
 import ssl
-from ami_regression_cases import handle_regression
 import socket
 import threading
 import time
+
+from ami_regression_cases import EXTERNAL_ID, NOTE_TEXT, SOURCE_ID, handle_regression
 
 
 MODEL = "GigaChat/GigaChat-4-708B-A41"
@@ -42,9 +43,38 @@ def content_of(message):
     return value
 
 
+def note_checkpoint(messages):
+    # контрольная строка попадет в сводку, только если модель получила исходную цитату без служебных полей
+    quotes = [
+        content_of(item) for item in messages
+        if item["role"] == "assistant" and (content_of(item) or "").startswith("Цитата из другого чата.")
+    ]
+    if len(quotes) != 1:
+        return "MISSING_QUOTE"
+    try:
+        text = json.loads(quotes[0].partition("\n")[2])
+    except json.JSONDecodeError:
+        return "INVALID_QUOTE"
+    if text != NOTE_TEXT:
+        return "CHANGED_QUOTE"
+    serialized = wire(messages)
+    private = (EXTERNAL_ID, SOURCE_ID, "codex_delegation", "internal_chat_message_metadata")
+    if any(value.encode() in serialized for value in private):
+        return "UNEXPECTED_METADATA"
+    return "AMI_CHECKPOINT_RETAINED " + text.strip().splitlines()[-1]
+
+
 def answer(messages, names, mode):
     if mode in {"HIGH", "AUTO_HIGH"} and not names and "summary" in content_of(messages[-1]).lower():
-        return [dict(role="assistant", content="AMI_CHECKPOINT_RETAINED")], "stop"
+        summary = "AMI_CHECKPOINT_RETAINED"
+        if any(item["role"] == "user" and "retain_note" in content_of(item) for item in messages):
+            summary = note_checkpoint(messages)
+        return [dict(role="assistant", content=summary)], "stop"
+    if mode == "SECOND" and "read_note" in content_of(messages[-1]):
+        # проверяем текст сводки после обоих преобразований, даже если клиент также сохранил исходное событие
+        saved = "AMI_CHECKPOINT_RETAINED " + NOTE_TEXT.strip().splitlines()[-1]
+        copies = sum(content_of(item).count(saved) for item in messages if item.get("content"))
+        return [dict(role="assistant", content="NOTE_OK" if copies == 1 else "MISSING_SUMMARY")], "stop"
     outputs = [item for item in messages if item["role"] == "tool"]
     if mode == "SMOKE_SEARCH":
         if any(row.get("tool_call_id") == "c2" and row.get("content") == "42" for row in outputs):

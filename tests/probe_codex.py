@@ -1019,6 +1019,30 @@ def saved_thread(binary, target, stats):
         }
 
 
+def check_note_compaction(app, env, server, stats, event):
+    start = len(server.snapshot())
+    before = request_count(stats)
+    thread = start_thread(app, env, ephemeral=False)
+    usage, _, _ = app.turn(thread, "AMI_CASE_HIGH retain_note")
+    require((WINDOW, 258_000) in usage, "external_usage")
+    app.call("thread/inject_items", {"threadId": thread, "items": [event]})
+    _, texts, _ = app.turn(thread, "AMI_CASE_SECOND read_note")
+
+    rows = server.snapshot(start)
+    require(len(rows) == request_count(stats) - before == 3, "external_compact_posts")
+    initial, summary, continued = rows
+    require(all(row.completed for row in rows) and not initial.external_notes, "external_compact_start")
+    require(
+        summary.summary and not summary.tool_count and not summary.second and summary.external_notes == 1,
+        "external_compact_summary",
+    )
+    require(
+        continued.second and continued.has_checkpoint and continued.external_notes <= 1 and texts == ["NOTE_OK"],
+        "external_compact_after",
+    )
+    return {"provider_requests": len(rows), "retained_in_summary": True, "separate_items": continued.external_notes}
+
+
 def external_message_thread(binary, target, stats):
     from ami_regression_cases import external_event
 
@@ -1050,11 +1074,12 @@ def external_message_thread(binary, target, stats):
             require(resumed["thread"]["id"] == thread, "external_resume")
             _, texts, _ = restarted.turn(thread, "AMI_CASE_TEXT resumed.")
             require(texts == ["43"], "external_after_resume")
-        rows = server.snapshot()
-        count = request_count(stats) - before
-        require([row.external_notes for row in rows] == [0, 1, 1, 1], "external_history")
-        require(count == 4 and all(row.completed for row in rows), "external_posts")
-        return {"status": "passed", "provider_requests": count, "resumed": True}
+            rows = server.snapshot()
+            count = request_count(stats) - before
+            require([row.external_notes for row in rows] == [0, 1, 1, 1], "external_history")
+            require(count == 4 and all(row.completed for row in rows), "external_posts")
+            compact = check_note_compaction(restarted, env, server, stats, event)
+        return {"status": "passed", "provider_requests": count, "resumed": True, "compaction": compact}
 
 
 def run_codex(base_url, stats, binary=None, app_binary=None):
