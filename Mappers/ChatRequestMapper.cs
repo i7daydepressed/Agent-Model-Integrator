@@ -37,7 +37,7 @@ internal sealed class ChatRequestMapper(
     private int toolsBytes = 2;
     private JsonArray? activeCalls;
     private bool receivingResults;
-    private bool lastItemIsExternal;
+    private bool awaitingUserAfterQuote;
     private bool webSearchUnavailable;
 
     public static PreparedChatRequest Prepare(
@@ -89,6 +89,12 @@ internal sealed class ChatRequestMapper(
             throw InvalidRequest();
         }
 
+        // клиент может прислать только сводку, в которой уже нет исходного события
+        messages.Insert(0, new JsonObject {
+            ["role"] = "system",
+            ["content"] = ExternalMessageMapper.SafetyPrompt
+        });
+
         var chat = new JsonObject {
             ["model"] = options.ProviderModel,
             ["messages"] = messages,
@@ -104,13 +110,13 @@ internal sealed class ChatRequestMapper(
         }
 
         (string choice, string? selectedTool) = ReadToolChoice(input["tool_choice"]);
-        if (lastItemIsExternal) {
+        if (awaitingUserAfterQuote) {
             if (choice == "required") {
                 throw InvalidRequest();
             }
             // 708b может отклонить две завершающие реплики assistant подряд
             // добавляем только фиксированную границу, текст цитаты остается в предыдущем сообщении
-            AppendMessage("user", ExternalMessageMapper.ReceiptPrompt);
+            AppendMessage("user", ExternalMessageMapper.ReplyPrompt);
             choice = "none";
         }
         if (definitions.Count != 0) {
@@ -219,14 +225,18 @@ internal sealed class ChatRequestMapper(
 
     private void AddEntry(JsonObject item) {
         string kind = OptionalString(item, "type") ?? "message";
-        lastItemIsExternal = false;
         switch (kind) {
             case "message" when expectedResults.Count == 0:
                 string role = ReadString(item, "role");
                 if (role is not ("system" or "user" or "developer" or "assistant")) {
                     throw InvalidRequest();
                 }
-                AppendMessage(role == "developer" ? "system" : role, ReadText(item["content"]));
+                string content = ReadText(item["content"]);
+                // служебная реплика после цитаты не возвращает право на вызов инструментов
+                if (role == "user" && !string.IsNullOrWhiteSpace(content)) {
+                    awaitingUserAfterQuote = false;
+                }
+                AppendMessage(role == "developer" ? "system" : role, content);
                 break;
             case "function_call":
             case "tool_search_call":
@@ -238,7 +248,7 @@ internal sealed class ChatRequestMapper(
                     throw InvalidRequest();
                 }
                 AppendMessage("assistant", quote);
-                lastItemIsExternal = true;
+                awaitingUserAfterQuote = true;
                 break;
             case "function_call_output":
             case "tool_search_output":

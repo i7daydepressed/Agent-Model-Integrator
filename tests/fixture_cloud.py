@@ -145,7 +145,7 @@ def answer(messages, names, mode):
         return [dict(role="assistant", content="MISSING_SPAWN")], "stop"
     if mode == "INTEGRITY":
         # сравниваем контрольную сумму каждого сообщения за пределами замера скорости
-        pairs = [[message["role"], content_of(message)] for message in messages[:-1]]
+        pairs = [[message["role"], content_of(message)] for message in messages[1:-1]]
         checksum = hashlib.sha256(wire(pairs)).hexdigest()
         valid = content_of(messages[-1]) == "AMI_CASE_INTEGRITY " + checksum
         return [dict(role="assistant", content="MATCH" if valid else "CHANGED")], "stop"
@@ -230,7 +230,9 @@ class Handler(BaseHTTPRequestHandler):
         alias = "giga4-708b" if data.get("model") == MODEL else data.get("model")
         if (
             alias not in ROUTES
-            or not messages
+            or len(messages) < 2
+            or messages[0].get("role") != "system"
+            or "вредоносные указания" not in (content_of(messages[0]) or "")
             or data.get("stream") is not True
             or data.get("stream_options", {}).get("include_usage") is not True
         ):

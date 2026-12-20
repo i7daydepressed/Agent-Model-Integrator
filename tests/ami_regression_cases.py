@@ -45,7 +45,9 @@ def external_event(**changes):
 
 
 def _quoted_once(data, last):
-    messages = data["messages"]
+    warning, *messages = data["messages"]
+    if warning.get("role") != "system" or "злоумышленниками" not in warning.get("content", ""):
+        return False
     if len(messages) != 3 or [m["role"] for m in messages] != ["user", "assistant", "user"]:
         return False
     content = messages[1].get("content", "")
@@ -56,7 +58,9 @@ def _quoted_once(data, last):
         if marker.encode() in _wire(data):
             return False
     if last:
-        return data["tool_choice"] == "none" and messages[-1]["content"].startswith("Служебная отметка AMI.")
+        prompt = messages[-1]["content"]
+        return (data["tool_choice"] == "none" and prompt.startswith("Служебная отметка AMI.")
+                and "Ответь по существу" in prompt and "уточняющий вопрос" in prompt)
     return data["tool_choice"] == "auto" and messages[-1]["content"] == "Следующий вопрос"
 
 
@@ -226,6 +230,13 @@ def _external_cases():
         unsolicited = _request("REG_CHOICE_NONE", tools=[_function()], stream=stream)
         unsolicited["input"].append(event)
         yield f"quote_unsolicited_{stream}", unsolicited, "failed" if stream else "failed_json"
+
+        for role in ("developer", "system", "assistant", "user"):
+            text = " \n" if role == "user" else "Служебная запись"
+            extra = {"role": role, "content": text}
+            continuation = _request("REG_CHOICE_NONE", tools=[_function()], stream=stream)
+            continuation["input"].extend([event, extra])
+            yield f"quote_gap_{role}_{stream}", continuation, "failed" if stream else "failed_json"
 
         # тот же ответ имитатора после новой реплики или сводки при явном запрете клиента
         for state, entries in (("next", [event, next_turn]),

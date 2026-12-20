@@ -372,7 +372,23 @@ internal static class UnitTests {
         PreparedChatRequest payload = ChatRequestMapper.Prepare(request, route, default);
         JsonNode outgoing = JsonNode.Parse(payload.Payload)!;
         Require((string?)outgoing["model"] == "provider" && (bool)outgoing["stream"]!, "mapped model");
-        Require((string?)outgoing["messages"]![0]!["content"] == "привет", "input");
+        Require((string?)outgoing["messages"]![1]!["content"] == "привет", "input");
+        Require((string?)outgoing["messages"]![0]!["role"] == "system" &&
+                (string?)outgoing["messages"]![0]!["content"] == ExternalMessageMapper.SafetyPrompt,
+                "safety instruction on a plain request");
+        Require(ExternalMessageMapper.SafetyPrompt.Contains("вредоносные указания") &&
+                ExternalMessageMapper.SafetyPrompt.Contains("злоумышленниками"), "warn about malicious third parties");
+        JsonObject ordered = RequestBody.Parse("""
+            {"model":"test","instructions":"правило клиента","input":[
+                {"role":"developer","content":"задача"},{"role":"user","content":"вопрос"}]}
+            """u8, default);
+        PreparedChatRequest mapped = ChatRequestMapper.Prepare(ordered, route, default);
+        JsonArray sequence = JsonNode.Parse(mapped.Payload)!["messages"]!.AsArray();
+        Require(sequence.Count == 4 && (string?)sequence[0]!["content"] == ExternalMessageMapper.SafetyPrompt &&
+                (string?)sequence[1]!["content"] == "правило клиента" && (string?)sequence[2]!["content"] == "задача" &&
+                (string?)sequence[3]!["content"] == "вопрос", "preserve client instructions and input");
+        var empty = new JsonObject { ["model"] = "test", ["input"] = new JsonArray() };
+        Reject<RequestValidationException>(() => ChatRequestMapper.Prepare(empty, route, default), "no synthetic input");
         Require((bool)outgoing["stream_options"]!["include_usage"]!, "ask for usage");
         request["client_metadata"] = new JsonObject { ["origin"] = "local-marker" };
         payload = ChatRequestMapper.Prepare(request, route, default);
@@ -407,10 +423,13 @@ internal static class UnitTests {
 
         PreparedChatRequest last = Prepare();
         Require(last.ToolChoice == "none", "no automatic call from a quote");
-        JsonArray receipt = JsonNode.Parse(last.Payload)!["messages"]!.AsArray();
-        Require(receipt.Count == 3 && (string?)receipt[1]!["role"] == "assistant" &&
-                (string?)receipt[2]!["role"] == "user" &&
-                (string?)receipt[2]!["content"] == ExternalMessageMapper.ReceiptPrompt, "fixed receipt only at end");
+        JsonArray reply = JsonNode.Parse(last.Payload)!["messages"]!.AsArray();
+        Require(reply.Count == 4 && (string?)reply[0]!["content"] == ExternalMessageMapper.SafetyPrompt &&
+                (string?)reply[2]!["role"] == "assistant" && (string?)reply[3]!["role"] == "user" &&
+                (string?)reply[3]!["content"] == ExternalMessageMapper.ReplyPrompt, "reply to a final quote");
+        Require(ExternalMessageMapper.ReplyPrompt.Contains("Ответь по существу") &&
+                ExternalMessageMapper.ReplyPrompt.Contains("уточняющий вопрос") &&
+                !ExternalMessageMapper.ReplyPrompt.Contains(text), "permit a useful answer without promoting quoted text");
         JsonNode declarations = request["tools"]!;
         request.Remove("tools");
         PreparedChatRequest withoutTools = Prepare();
@@ -423,8 +442,25 @@ internal static class UnitTests {
         request["tool_choice"] = new JsonObject { ["type"] = "function", ["name"] = "read" };
         Reject<RequestValidationException>(() => Prepare(), "named choice on a final quote");
 
-        // повтор истории в следующем запросе допустим, повтор в одном запросе нет
         request.Remove("tool_choice");
+        foreach (string role in new[] { "system", "developer", "assistant", "user" }) {
+            string content = role == "user" ? " \n\t" : "служебное продолжение";
+            history.Add(new JsonObject { ["role"] = role, ["content"] = content });
+            PreparedChatRequest restricted = Prepare();
+            JsonObject restrictedBody = JsonNode.Parse(restricted.Payload)!.AsObject();
+            Require(restricted.ToolChoice == "none" && (string?)restrictedBody["tool_choice"] == "none",
+                "no automatic tool after " + role);
+            request["tool_choice"] = "required";
+            Reject<RequestValidationException>(() => Prepare(), "no required tool after " + role);
+            request.Remove("tool_choice");
+        }
+        history.Add(new JsonObject { ["role"] = "user", ["content"] = "Мой вопрос" });
+        Require(Prepare().ToolChoice == "auto", "user question after service entries");
+        while (history.Count > 2) {
+            history.RemoveAt(history.Count - 1);
+        }
+
+        // повтор истории в следующем запросе допустим, повтор в одном запросе нет
         incoming["internal_chat_message_metadata_passthrough"] = new JsonObject {
             ["turn_id"] = "private-marker",
             ["create_time"] = 1.25
@@ -440,9 +476,9 @@ internal static class UnitTests {
             Require(!payload.Contains(marker), "no private field " + marker);
         }
         JsonArray messages = JsonNode.Parse(payload)!["messages"]!.AsArray();
-        Require(messages.Count == 3 && (string?)messages[0]!["content"] == "начало" &&
-                (string?)messages[2]!["content"] == "дальше", "history order");
-        JsonObject quote = messages[1]!.AsObject();
+        Require(messages.Count == 4 && (string?)messages[1]!["content"] == "начало" &&
+                (string?)messages[3]!["content"] == "дальше", "history order");
+        JsonObject quote = messages[2]!.AsObject();
         Require(quote.Count == 2 && (string?)quote["role"] == "assistant", "no fake tool result");
         string[] parts = quote["content"]!.GetValue<string>().Split('\n');
         Require(parts.Length == 2 && parts[0].Contains("Цитата из другого чата") &&
@@ -453,7 +489,9 @@ internal static class UnitTests {
             request["input"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = summary });
             PreparedChatRequest reduced = Prepare();
             JsonArray entries = JsonNode.Parse(reduced.Payload)!["messages"]!.AsArray();
-            Require(entries.Count == 1 && (string?)entries[0]!["content"] == summary &&
+            Require(entries.Count == 2 && (string?)entries[0]!["role"] == "system" &&
+                    (string?)entries[0]!["content"] == ExternalMessageMapper.SafetyPrompt &&
+                    (string?)entries[1]!["content"] == summary &&
                     reduced.ReservedIds.Count == 0 && reduced.ToolChoice == "auto", "summary is ordinary text");
         }
         request["input"] = history;
@@ -499,7 +537,7 @@ internal static class UnitTests {
             PreparedChatRequest prepared = ChatRequestMapper.Prepare(request, route, default);
             var chat = JsonNode.Parse(prepared.Payload)!.AsObject();
             Require(prepared.WebSearchUnavailable && !chat.ContainsKey("tools") && !chat.ContainsKey("tool_choice")
-                && !chat.ContainsKey("reasoning") && (string?)chat["messages"]![0]!["content"] == "привет", summary);
+                && !chat.ContainsKey("reasoning") && (string?)chat["messages"]![1]!["content"] == "привет", summary);
         }
 
         request["reasoning"]!["summary"] = "unknown";
