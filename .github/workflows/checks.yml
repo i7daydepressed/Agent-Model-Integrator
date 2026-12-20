@@ -6,7 +6,7 @@ permissions:
 
 jobs:
   test:
-    name: Секреты и сборка · Тесты C# и Python · HTTPS · Обновление и возврат
+    name: Секреты · C# и Python · HTTPS · Обновление и откат
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
