@@ -22,6 +22,7 @@ from ami_regression_cases import run_cases
 from check_responses import run_tests
 from check_container import check_sandbox
 from check_load import check_history, check_queues
+from check_search import check_search
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -227,13 +228,14 @@ class Sandbox:
             "AgentModelIntegrator.csproj",
             "appsettings.json",
             "tools/connect_codex.py",
+            "Makefile",
             "tests/Ami.Tests.csproj",
             *(path for path in FILES if path.endswith(".cs")),
         ):
             target = self.root / name
             target.parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / name, target)
-        for name in ("fixture_cloud.py", "ami_regression_cases.py"):
+        for name in ("fixture_cloud.py", "fixture_search.py", "ami_regression_cases.py"):
             shutil.copyfile(ROOT / "tests" / name, self.mock / name)
 
         self.command(
@@ -252,7 +254,7 @@ class Sandbox:
             "-subj",
             "/CN=foundation-models.api.cloud.ru",
             "-addext",
-            "subjectAltName=DNS:foundation-models.api.cloud.ru,IP:127.0.0.1",
+            "subjectAltName=DNS:foundation-models.api.cloud.ru,DNS:mcp.exa.ai,IP:127.0.0.1",
         )
         self.mock.joinpath("test.crt").chmod(0o644)
         self.tls = ssl.create_default_context(cafile=str(self.mock / "test.crt"))
@@ -392,7 +394,9 @@ class Sandbox:
 
 def check_client(sandbox):
     home = Path(sandbox.env["CODEX_HOME"])
-    for mode, name in (("desktop", "config.toml"), ("cli", "ami.config.toml")):
+    profiles = (("desktop", "config.toml"), ("cli", "ami.config.toml"),
+                ("cli-mcp", "ami-mcp.config.toml"), ("cli-native", "ami-native.config.toml"))
+    for mode, name in profiles:
         path = home / name
         args = (sys.executable, "tools/connect_codex.py", mode)
         output = sandbox.command(*args)
@@ -404,8 +408,42 @@ def check_client(sandbox):
         check(stored["model"] == "giga4-708b" and stored["model_reasoning_effort"] == "none", "Модель")
         table = stored["model_providers"][PROVIDER]
         check(table["base_url"] == sandbox.base, "Адрес в профиле")
-        check(("experimental_bearer_token" in table) == (mode == "cli"), "Маркер CLI")
-    print("PASS: профили Desktop и CLI, повторное подключение")
+        check(("experimental_bearer_token" in table) == mode.startswith("cli"), "Маркер CLI")
+        if mode in ("cli-mcp", "cli-native"):
+            native = mode == "cli-native"
+            mcp = stored["mcp_servers"]["ami_search"]
+            check(mcp["url"] == sandbox.base + "/mcp" and mcp["enabled"] is not native, "Выбор MCP")
+            check(stored["web_search"] == ("live" if native else "disabled"), "Выбор штатного поиска")
+            if native:
+                check(stored["features"]["standalone_web_search"] and table["supports_standalone_web_search"],
+                      "Подключение штатного поиска")
+            else:
+                check(mcp["tools"]["web_search"]["approval_mode"] == "prompt", "Разрешение на поиск")
+        else:
+            check("web_search" not in stored and "mcp_servers" not in stored, "Профиль без поиска")
+    # у изолированного Desktop свой пустой каталог, обычные профили остаются на месте
+    for mode in ("desktop-mcp", "desktop-native"):
+        profile = sandbox.root / mode
+        profile.mkdir(mode=0o700)
+        saved_home = sandbox.env["CODEX_HOME"]
+        sandbox.env["CODEX_HOME"] = str(profile)
+        try:
+            output = sandbox.command("make", "--silent", mode)
+            settings = profile / "config.toml"
+            content = settings.read_bytes()
+            output += sandbox.command("make", "--silent", mode)
+            check(sandbox.base.encode() not in output, "Адрес Desktop в открытом выводе")
+            check(content == settings.read_bytes() and settings.stat().st_mode & 0o777 == 0o600,
+                  "Повтор установки изолированного профиля")
+            config = tomllib.loads(content.decode())
+            server = config["model_providers"][PROVIDER]
+            check(server["base_url"] == sandbox.base and "experimental_bearer_token" not in server,
+                  "Изолированный профиль Desktop")
+            check(config["mcp_servers"]["ami_search"]["enabled"] == (mode == "desktop-mcp"), "Режим Desktop")
+        finally:
+            sandbox.env["CODEX_HOME"] = saved_home
+    check("разрешения на поиск нет" in sandbox.ami("search-status").decode(), "Автоматическое разрешение")
+    print("PASS: повторное подключение Desktop, CLI и четырёх профилей поиска без выдачи разрешения")
 
 
 def check_smoke(sandbox):
@@ -439,6 +477,7 @@ def run(sandbox, codex, app_binary):
     print("PASS: чистая установка с локальным TLS-имитатором")
     check_client(sandbox)
     check_smoke(sandbox)
+    check_search(sandbox)
     check_history(sandbox.base)
     scenarios = run_tests(sandbox.base, sandbox.stats)
     regressions = run_cases(sandbox.base, lambda: sandbox.stats()["requests"])

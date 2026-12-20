@@ -29,6 +29,8 @@ internal static class UnitTests {
         CheckRequestMapping();
         CheckExternalMessages();
         CheckDesktopSearch();
+        CheckSearchPermissions();
+        CheckSearchSources();
         await CheckRepliesAsync();
         Console.WriteLine($"PASS: {passed} проверок .NET");
         return 0;
@@ -167,7 +169,8 @@ internal static class UnitTests {
         using var service = new ResponseService(settings, "local-test");
         var models = new ModelsController(ModelCatalog.Build(settings.Routes, 258000));
         using var responses = new ResponsesController(service, settings, CancellationToken.None);
-        var router = new LocalRouter(address, models, responses);
+        using var searches = new SearchController(settings, CancellationToken.None);
+        var router = new LocalRouter(address, models, responses, searches);
         var application = new GlobalExceptionHandler(router.HandleAsync, CancellationToken.None);
         await application.InvokeAsync(invalid);
         Require(invalid.Response.StatusCode == 400 && invalid.Response.Body.Length > 0, "empty POST through router");
@@ -239,7 +242,8 @@ internal static class UnitTests {
         var models = new ModelsController(catalog);
         using var service = new ResponseService(settings, "local-test");
         using var responses = new ResponsesController(service, settings, CancellationToken.None);
-        var router = new LocalRouter(address, models, responses);
+        using var searches = new SearchController(settings, CancellationToken.None);
+        var router = new LocalRouter(address, models, responses, searches);
 
         DefaultHttpContext health = CreateContext(address, "GET", "/health");
         await router.HandleAsync(health);
@@ -524,6 +528,97 @@ internal static class UnitTests {
             incoming["id"] = id;
             Reject<RequestValidationException>(() => Prepare(), "bad external id");
         }
+    }
+
+    private static void CheckSearchPermissions() {
+        string folder = Directory.CreateTempSubdirectory("ami-grant-").FullName;
+        string path = Path.Combine(folder, "grant");
+        const string query = "Docker Compose порядок запуска";
+        try {
+            var store = new SearchPermissionStore(path, TimeProvider.System);
+            foreach (string invalid in new[] { "", " ", " x", "x ", "a\nb", "x\u200b", "a\u2028b", new string('a', 301) }) {
+                Reject<ArgumentException>(() => store.Allow("mcp", invalid), "invalid search query");
+            }
+            Reject<ArgumentException>(() => store.Allow("other", query), "unknown permission mode");
+            Require(!File.Exists(path) && store.Claim("mcp", query) is null, "no search grant by default");
+
+            DateTimeOffset before = DateTimeOffset.UtcNow;
+            store.Allow("mcp", query);
+            Require(!File.ReadAllText(path).Contains("Docker") && !store.Status().Contains("Docker"), "no raw query");
+            if (!OperatingSystem.IsWindows()) {
+                UnixFileMode mode = File.GetUnixFileMode(path);
+                Require(mode == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "private search permission");
+            }
+            Require(store.Claim("native", query) is null && store.Claim("mcp", query + "!") is null, "scope");
+            SearchPermission first = store.Claim("mcp", query)!;
+            Require(first.ExpiresAt >= before.AddMinutes(5) && first.ExpiresAt <= DateTimeOffset.UtcNow.AddMinutes(5),
+                "five minute window");
+            Require(store.Claim("mcp", query) is null, "no duplicate during handshake");
+
+            store.Allow("mcp", query);
+            Require(!store.Consume(first), "new permission cannot be consumed by old request");
+            store.Discard(first);
+            SearchPermission second = store.Claim("mcp", query)!;
+            Require(second.Id != first.Id && store.Consume(second) && !store.Consume(second), "single use");
+            Require(new FileInfo(path).Length == 0, "consumed hash removed");
+
+            store.Allow("native", query);
+            SearchPermission revoked = store.Claim("native", query)!;
+            store.Revoke();
+            Require(!store.Consume(revoked), "revoked during handshake");
+            SearchPermission expired = revoked with { ExpiresAt = DateTimeOffset.UtcNow };
+            File.WriteAllBytes(path, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(expired));
+            Require(!store.Consume(expired) && new FileInfo(path).Length == 0, "expired on final check");
+
+            string limit = new string('a', 300);
+            store.Allow("native", limit);
+            SearchPermission? failed = store.Claim("native", limit);
+            Require(failed is not null, "inclusive string limit");
+            store.Discard(failed!);
+            Require(store.Claim("native", limit) is null && new FileInfo(path).Length == 0, "no retry");
+        } finally {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    private static void CheckSearchSources() {
+        const string url = "https://example.org/docs";
+        const string prefix = "Title: Порядок запуска\nURL: " + url + "\nHighlights:\n";
+        var item = new JsonObject { ["type"] = "text", ["text"] = prefix + "ответ" };
+        var reply = new JsonObject { ["content"] = new JsonArray(item) };
+        SearchSource source = SearchSourceMapper.Parse(reply);
+        Require(source.Url == url && source.Excerpt == "ответ" && source.Title == "Порядок запуска", "one card");
+
+        string longText = new string('a', 3999) + "😀ещё";
+        item["text"] = prefix + longText;
+        string excerpt = SearchSourceMapper.Parse(reply).Excerpt;
+        Require(excerpt.Length == 4000 && excerpt.EndsWith('…') && !char.IsSurrogate(excerpt[^2]), "safe excerpt cut");
+
+        item["text"] = prefix + new string('b', 4001);
+        string plain = SearchSourceMapper.Parse(reply).Excerpt;
+        Require(plain.Length == 4000 && plain.EndsWith('…'), "ellipsis within excerpt limit");
+        item["text"] = prefix + new string('c', 3998) + "😀x";
+        string pair = SearchSourceMapper.Parse(reply).Excerpt;
+        Require(pair.Length == 3999 && pair.EndsWith('…') && !char.IsSurrogate(pair[^2]), "complete rune");
+
+        foreach (string untrusted in new[] {
+            prefix.Replace("Порядок", "Поря\u202eдок"), prefix.Replace("Порядок", "Заголовок\u2028URL:"),
+            prefix.Replace(url, "https://example.org/\u2066docs"), prefix.Replace(url, "https://ex\u200bample.org"),
+            prefix, prefix + "first\n" + prefix + "second",
+            prefix + longText + "\r\n  Title: Другой ответ", prefix + "a\u2028url: https://example.net",
+            prefix.Replace(url, "http://example.org"), prefix.Replace(url, "https://@example.org"),
+            prefix.Replace(url, "https://127.0.0.1/"), prefix.Replace(url, "https://test.local/"),
+            prefix.Replace(url, "https://example.org:8081/")
+        }) {
+            item["text"] = untrusted + (untrusted == prefix ? "" : "text");
+            Reject<InvalidDataException>(() => SearchSourceMapper.Parse(reply), "unusable citation");
+        }
+        item["text"] = prefix + "ответ";
+        reply["isError"] = true;
+        Reject<InvalidDataException>(() => SearchSourceMapper.Parse(reply), "MCP tool error");
+        reply.Remove("isError");
+        reply["content"]!.AsArray().Add(item.DeepClone());
+        Reject<InvalidDataException>(() => SearchSourceMapper.Parse(reply), "ambiguous source");
     }
 
     private static void CheckDesktopSearch() {

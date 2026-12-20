@@ -20,7 +20,7 @@ services:
     user: "${FIXTURE_UID}:65532"
     networks:
       default:
-        aliases: [foundation-models.api.cloud.ru]
+        aliases: [foundation-models.api.cloud.ru, mcp.exa.ai]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

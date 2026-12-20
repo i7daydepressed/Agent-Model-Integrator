@@ -1,0 +1,15 @@
+namespace Ami.Dto;
+
+internal sealed record SearchResult(string Text, SearchSource? Source = null) {
+    private const string NoSource =
+        " Подтвержденного источника нет. Не выдавай адрес из вопроса или памяти за результат этого поиска.";
+
+    public static readonly SearchResult Denied = new(
+        "AMI. Для этой строки и способа нет разового разрешения. Поиск не выполнен." + NoSource);
+    public static readonly SearchResult Invalid = new(
+        "AMI. Поддерживается один публичный поисковый запрос без дополнительных команд и фильтров." + NoSource);
+    public static readonly SearchResult Unavailable = new(
+        "AMI. Получить подтвержденный источник от Exa не удалось. Повторной отправки не будет." + NoSource);
+    public static readonly SearchResult Timeout = new(
+        "AMI. Истекло время ожидания Exa. Результат неизвестен. Повторной отправки не будет." + NoSource);
+}

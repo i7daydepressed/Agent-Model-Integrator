@@ -159,6 +159,24 @@ class Trial:
         check(expected and model["slug"] == "giga4-708b", "Изменился порог или псевдоним")
         return data
 
+    def check_search_routes(self, address, *, enabled):
+        # пустой запрос не может дать разрешение на внешнее обращение
+        for suffix in ("/mcp", "/alpha/search"):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=6)
+            try:
+                conn.request("POST", urlsplit(address).path + suffix, b"{}", {"Content-Type": "application/json"})
+                with conn.getresponse() as response:
+                    check(response.status == (200 if enabled else 404), "Неожиданное состояние маршрута поиска")
+                    data = response.read(8192)
+                    if enabled:
+                        answer = json.loads(data)
+                        if suffix == "/mcp":
+                            check(answer["error"]["code"] == -32600, "Неверный запрос MCP принят")
+                        else:
+                            check(answer["results"] == [], "Штатный поиск вернул источник без разрешения")
+            finally:
+                conn.close()
+
     def profile_bytes(self):
         return tuple((self.profiles / name).read_bytes() for name in PROFILE_FILES)
 
@@ -271,6 +289,7 @@ def run(folder, original, candidate, mode, uid):
         base_image = initial[1]
         profile = trial.profile()
         catalog = trial.catalog(profile[1])
+        trial.check_search_routes(profile[1], enabled=False)
         profiles = trial.create_profiles()
         fake = trial.fake_backup(base_image)
         trial.tag_image(fake, trial.legacy_backup)
@@ -309,6 +328,7 @@ def run(folder, original, candidate, mode, uid):
         updated = trial.state()
         check(updated[1] != base_image and updated[2] == "true" and trial.image_id(trial.backup) == base_image,
               "Образ не заменён или отсутствует исходный образ под меткой резерва")
+        trial.check_search_routes(profile[1], enabled=True)
         trial.verify(saved, profiles, profile, catalog)
         trial.update("upgrade")
         check(trial.state() == updated, "Повтор обновления изменил работающий контейнер")
@@ -328,6 +348,7 @@ def run(folder, original, candidate, mode, uid):
         final = trial.state()
         check(final[1:3] == (base_image, "true") and trial.image_id(trial.legacy_backup) == fake,
               "Вернулся другой образ или использована метка v0.0.1")
+        trial.check_search_routes(profile[1], enabled=False)
         trial.verify(saved, profiles, profile, catalog)
         print(f"PASS: {mode}, {'стандартный том' if uid is None else 'том с AMI_UID'}, "
               "отказы при подмене резерва и адреса, повтор, автоматический и ручной возврат к исходному ID", flush=True)

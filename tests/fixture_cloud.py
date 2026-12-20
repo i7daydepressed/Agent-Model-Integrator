@@ -10,6 +10,7 @@ import threading
 import time
 
 from ami_regression_cases import EXTERNAL_ID, NOTE_MARKER, NOTE_TEXT, PRIVATE_ARGUMENT, SOURCE_ID, handle_regression
+from fixture_search import ExaFixture
 
 
 MODEL = "GigaChat/GigaChat-4-708B-A41"
@@ -18,6 +19,7 @@ LOCK = threading.Lock()
 COUNTERS = {"requests": 0, "finished": 0, "disconnected": 0}
 LAST = {}
 ROUTES = {"fixture-a": 0, "fixture-b": 0, "giga4-708b": 0}
+EXA = ExaFixture()
 
 
 def wire(value):
@@ -200,6 +202,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == "/search-fixture":
+            return self.reply(200, EXA.stats())
         if self.path == "/stats":
             with LOCK:
                 snap = dict(COUNTERS, last=LAST.copy(), routes=ROUTES.copy())
@@ -207,6 +211,13 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(404, {})
 
     def do_POST(self):
+        if self.path == "/search-fixture":
+            return EXA.fixture_control(self)
+        if self.path in ("/mcp", "/fixture-redirect"):
+            try:
+                return EXA.post(self)
+            except OSError:
+                return
         try:
             return self.reply_to_model()
         except (ConnectionError, socket.timeout):

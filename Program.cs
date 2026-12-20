@@ -74,7 +74,8 @@ internal static class Program {
         CancellationToken stopping = app.Lifetime.ApplicationStopping;
         var models = new ModelsController(catalog);
         using var responses = new ResponsesController(service, settings, stopping);
-        var router = new LocalRouter(address, models, responses);
+        using var searches = new SearchController(settings, stopping);
+        var router = new LocalRouter(address, models, responses, searches);
         app.UseMiddleware<GlobalExceptionHandler>(stopping);
         app.Run(router.HandleAsync);
         app.Lifetime.ApplicationStarted.Register(ReportReady);

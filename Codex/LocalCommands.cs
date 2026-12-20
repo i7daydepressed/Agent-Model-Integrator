@@ -6,6 +6,10 @@ namespace Ami.Codex;
 
 internal static class LocalCommands {
     public static async Task<int> RunAsync(LocalAddress address, string[] args) {
+        if (args is ["search-allow", ..] or ["search-off"] or ["search-status"]) {
+            return SearchCommands.Run(args);
+        }
+
         if (args is ["config"] or ["config", "--default"] or ["config", "--cli"]) {
             Console.Write(GenerateProfile(address, args.Length == 2, args is [_, "--cli"]));
             return 0;
@@ -30,7 +34,8 @@ internal static class LocalCommands {
             return await probe.RunAsync(args.Length > 1 ? args[1] : "");
         }
 
-        Console.Error.WriteLine("ami serve | health | config [--default|--cli] | smoke [--tools|--search]");
+        Console.Error.WriteLine("ami serve | health | config [--default|--cli] | smoke [--tools|--search] | " +
+            "search-allow mcp|native | search-status | search-off");
         return 2;
     }
 

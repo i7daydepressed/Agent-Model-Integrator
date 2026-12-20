@@ -25,7 +25,7 @@ jobs:
         id: unit
         working-directory: dist/AgentModelIntegrator
         run: make test
-      - name: Проверить шлюз, границы цитат и ошибки с имитатором по HTTPS
+      - name: Проверить шлюз, поиск, ограничения цитат и ошибки с имитаторами по HTTPS
         working-directory: dist/AgentModelIntegrator
         run: make test-compose
       - name: Проверить обновление с v0.0.1 и v0.1.0 и возврат

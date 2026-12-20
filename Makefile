@@ -11,6 +11,7 @@ AMI := docker compose exec -T bridge ami
 .PHONY: help init desktop cli up down restart rebuild status logs health config
 .PHONY: check-secrets check-settings migrate-settings upgrade-check upgrade rollback smoke smoke-tools smoke-search
 .PHONY: test test-unit test-dotnet test-compose test-codex test-upgrade test-ami-upgrade check package
+.PHONY: cli-mcp cli-native desktop-mcp desktop-native allow-mcp allow-native search-status search-off
 
 help: ## Показать команды
 	@awk 'BEGIN { FS = ":.*## " } /^##@ / { print "\n" substr($$0, 5) } /^[a-z][a-z-]*:.*## / { printf "  make %-16s %s\n", $$1, $$2 }' Makefile
@@ -48,6 +49,31 @@ upgrade: ## Обновить с проверкой адреса и автома�
 
 rollback: ## Вернуть исходный образ последнего обновления (у v0.0.1 есть риск экспорта ключа)
 	@$(PYTHON) -B tools/upgrade.py rollback
+
+##@ Веб-поиск в Exa · по умолчанию выключен
+cli-mcp: ## Подготовить отдельный профиль codex --profile ami-mcp
+	@$(PYTHON) -B tools/connect_codex.py cli-mcp
+
+cli-native: ## Подготовить отдельный профиль codex --profile ami-native
+	@$(PYTHON) -B tools/connect_codex.py cli-native
+
+desktop-mcp: ## Подготовить отдельный CODEX_HOME для проверки Desktop с MCP
+	@$(PYTHON) -B tools/connect_codex.py desktop-mcp
+
+desktop-native: ## Подготовить отдельный CODEX_HOME для проверки штатного поиска
+	@$(PYTHON) -B tools/connect_codex.py desktop-native
+
+allow-mcp: ## Разрешить одну точную строку поиска через MCP на 5 минут
+	@$(AMI) search-allow mcp
+
+allow-native: ## Разрешить одну точную строку штатного поиска Codex на 5 минут
+	@$(AMI) search-allow native
+
+search-status: ## Проверить состояние разрешения без обращения в Exa
+	@$(AMI) search-status
+
+search-off: ## Отозвать разрешение на ещё не отправленную строку
+	@$(AMI) search-off
 
 ##@ Управление службой
 check-settings: ## Проверить .env до пересоздания контейнера
