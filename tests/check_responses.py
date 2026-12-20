@@ -6,6 +6,8 @@ import socket
 from urllib.parse import urlsplit
 import time
 
+from ami_regression_cases import external_event
+
 ALIAS = "giga4-708b"
 MARKER = b"ami-internal-synthetic-diagnostic"
 NAMESPACE = "mcp__mock"
@@ -251,6 +253,8 @@ def run_tests(base_url, fixture_stats):
             "cache",
             "call",
             "result",
+            "quote_call",
+            "quote_result",
             "search",
             "loaded",
             "mcp_result",
@@ -326,6 +330,15 @@ def run_tests(base_url, fixture_stats):
         body["input"].extend(call["calls"] + [dict(type="function_call_output", call_id="c3", output="42")])
         body["tool_choice"] = "none"
         do("result", body, lambda r: correct_text(r, "42"))
+    # после цитаты разрешение на отдельный вызов задает клиент в новом запросе
+    body = request("CALL", tool_choice="auto")
+    body["input"].extend([external_event(), dict(role="user", content="Вызови get_value с key=fixture")])
+    call = do("quote_call", body, fn_ok("function_call", "c3", "get_value", {"key": "fixture"}))
+    if checks["quote_call"]["passed"]:
+        body["input"].extend(call["calls"] + [dict(type="function_call_output", call_id="c3", output="42")])
+        body["tool_choice"] = "none"
+        do("quote_result", body, lambda r: correct_text(r, "42"))
+
     body = request("SEARCH")
     lookup = do("search", body, fn_ok("tool_search_call", "c1", None, {"query": "say_77", "limit": 1}))
     if checks["search"]["passed"]:

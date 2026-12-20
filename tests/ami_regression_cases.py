@@ -226,6 +226,19 @@ def _external_cases():
         unsolicited = _request("REG_CHOICE_NONE", tools=[_function()], stream=stream)
         unsolicited["input"].append(event)
         yield f"quote_unsolicited_{stream}", unsolicited, "failed" if stream else "failed_json"
+
+        # тот же ответ имитатора после новой реплики или сводки при явном запрете клиента
+        for state, entries in (("next", [event, next_turn]),
+                               ("summary", [{"role": "user", "content": "Сводка. " + NOTE_TEXT}, next_turn])):
+            blocked = _request("REG_CHOICE_NONE", tools=[_function()], tool_choice="none", stream=stream)
+            blocked["input"].extend(entries)
+            yield f"quote_blocked_{state}_{stream}", blocked, "failed" if stream else "failed_json"
+
+        for kind, choice in (("forced", "required"), ("named", {"type": "function", "name": "get_value"})):
+            forced = _request("REG_NOTE_LAST", tools=[_function()], stream=stream, tool_choice=choice)
+            forced["input"].append(event)
+            yield f"quote_{kind}_{stream}", forced, "invalid"
+
         collision = _request("REG_NOTE_COLLISION", tools=[_function()], stream=stream)
         collision["input"].extend([event, next_turn])
         yield f"quote_collision_{stream}", collision, "failed" if stream else "failed_json"

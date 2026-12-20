@@ -9,7 +9,7 @@ APP_SERVER ?= $(if $(wildcard $(BUNDLED)),$(BUNDLED),$(CLI))
 AMI := docker compose exec -T bridge ami
 
 .PHONY: help init desktop cli up down restart rebuild status logs health config
-.PHONY: check-settings migrate-settings upgrade-check upgrade rollback smoke smoke-tools smoke-search
+.PHONY: check-secrets check-settings migrate-settings upgrade-check upgrade rollback smoke smoke-tools smoke-search
 .PHONY: test test-unit test-dotnet test-compose test-codex test-upgrade test-ami-upgrade check package
 
 help: ## Показать команды
@@ -88,6 +88,9 @@ smoke-search: ## Проверить поиск, вызов и возврат р�
 	@$(AMI) smoke --search
 
 ##@ Разработка и проверка без ключа Cloud.ru
+check-secrets: ## Проверить индекс Git после git add и до коммита
+	$(PYTHON) -B -m tools.check_secrets
+
 test: test-unit test-dotnet ## Проверить вспомогательные программы и C#
 
 test-unit: ## Проверить настройку профилей, реле и упаковку

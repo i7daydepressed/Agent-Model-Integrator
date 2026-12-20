@@ -431,6 +431,9 @@ internal static class UnitTests {
         };
         history.Add(new JsonObject { ["role"] = "user", ["content"] = "дальше" });
         PreparedChatRequest next = Prepare();
+        request["tool_choice"] = "none";
+        Require(Prepare().ToolChoice == "none", "next request can explicitly disable tools");
+        request.Remove("tool_choice");
         Require(next.ToolChoice == "auto" && next.ReservedIds.Contains("fco_synthetic-1"), "next turn");
         string payload = Encoding.UTF8.GetString(next.Payload);
         foreach (string marker in new[] { source, "fco_synthetic-1", "private-marker", "codex_delegation", "turn_id" }) {
@@ -445,6 +448,15 @@ internal static class UnitTests {
         Require(parts.Length == 2 && parts[0].Contains("Цитата из другого чата") &&
                 JsonNode.Parse(parts[1])!.GetValue<string>() == text, "preserve untrusted text once");
 
+        // если клиент оставил только сводку, исходный тип события в ней уже не виден
+        foreach (string summary in new[] { "Сводка.", "Сводка. Карточка 314." }) {
+            request["input"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = summary });
+            PreparedChatRequest reduced = Prepare();
+            JsonArray entries = JsonNode.Parse(reduced.Payload)!["messages"]!.AsArray();
+            Require(entries.Count == 1 && (string?)entries[0]!["content"] == summary &&
+                    reduced.ReservedIds.Count == 0 && reduced.ToolChoice == "auto", "summary is ordinary text");
+        }
+        request["input"] = history;
         history.Add(incoming.DeepClone());
         Reject<RequestValidationException>(() => Prepare(), "duplicate external id");
         history.RemoveAt(history.Count - 1);

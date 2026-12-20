@@ -93,7 +93,9 @@ FILES = (
     "tests/test_connect.py",
     "tests/test_distribution.py",
     "tests/test_probe_codex.py",
+    "tests/test_secrets.py",
     "tests/test_upgrade.py",
+    "tools/check_secrets.py",
     "tools/connect_codex.py",
     "tools/package.py",
     "tools/upgrade.py",
@@ -102,8 +104,8 @@ FILES = (
 # Extra guard for accidental copied values. Review the exported diff before publishing.
 PRIVATE = re.compile(
     r"(?i)(?:/(?:Users|home)/[^/\s]+/|(?:drive|docs)\.google\.com/|"
-    r"[\w.+-]+@[\w.-]+\.[a-z]{2,}|/(?:giga|ami)-[a-f0-9]{32,}/|"
-    r"(?m:^\s*CLOUD_RU_API_KEY=[^\s#][^\r\n]{15,})|"
+    r"[\w.+-]+@[\w.-]+\.[a-z]{2,}|\bami-[a-f0-9]{48}|/giga-[a-f0-9]{32,}|/ami-[a-f0-9]{32,}/|"
+    r"(?m:(?:^|(?<!\$)[{,])[ \t]*(?:export[ \t]+)?[\"']?CLOUD_RU_API_KEY[\"']?[ \t]*[=:][ \t]*[\"']?[a-z0-9_.~+/=-]+)|"
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-|ghp_|github_pat_)[a-z0-9_-]{24,}|"
     r"\beyJ[a-z0-9_-]{12,}\.[a-z0-9_-]{16,}\.[a-z0-9_-]{8,})"
 )

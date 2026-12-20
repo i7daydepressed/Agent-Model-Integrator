@@ -13,18 +13,20 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Check source package
+      - name: Проверить секреты и локальные настройки в снимке Git
+        run: make check-secrets
+      - name: Собрать архив и проверить контрольную сумму
         run: |
           make package
           cd dist
           sha256sum --check AgentModelIntegrator.zip.sha256
-      - name: Unit tests from the package
+      - name: Проверить C# и Python из архива
         id: unit
         working-directory: dist/AgentModelIntegrator
         run: make test
-      - name: Docker Compose and synthetic model
+      - name: Проверить шлюз, границы цитат и ошибки с имитатором по HTTPS
         working-directory: dist/AgentModelIntegrator
         run: make test-compose
-      - name: Check migration and rollback using the original v0.0.1 image recipe
+      - name: Проверить обновление с v0.0.1 и v0.1.0 и возврат
         if: ${{ !cancelled() && steps.unit.outcome == 'success' }}
         run: make test-upgrade
