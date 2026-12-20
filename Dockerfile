@@ -23,7 +23,7 @@ COPY tests/Ami.Tests.csproj tests/FailingWriteStream.cs tests/SingleByteStream.c
 RUN --network=none dotnet restore tests/Ami.Tests.csproj --source /source \
     && dotnet run --project tests/Ami.Tests.csproj -c Release --no-restore
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled-extra@sha256:d423e62cc92855b5bfcd0ddde7d03d11731d5e689ec82f7e93a1756302a400a8
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-azurelinux3.0-distroless-extra@sha256:5efca42a75c78c16876e36912483be9152f5b26948a83500c364a2a0c9d61b04
 LABEL org.opencontainers.image.title="Agent Model Integrator" org.opencontainers.image.version="0.1.5-dev"
 WORKDIR /app
 COPY --from=build --chmod=0444 /publish/ami.dll /publish/ami.deps.json /publish/ami.runtimeconfig.json /publish/appsettings.json ./

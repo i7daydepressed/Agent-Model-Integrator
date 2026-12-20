@@ -2,6 +2,8 @@
 
 **AMI** подключает Codex к **GigaChat 4 708B** через Cloud.ru. Локальная служба на C# принимает запросы Responses, переводит их в Chat Completions и возвращает текст или вызовы инструментов. В этой ветке разрабатывается **0.1.5-dev**. Последний выпуск — [v0.1.0](https://github.com/i7daydepressed/Agent-Model-Integrator/releases/tag/v0.1.0).
 
+В этой ветке AMI запускается на вашем компьютере в Docker с Azure Linux. Запросы к модели уходят в Cloud.ru. [Что изолирует Docker](HOW_IT_WORKS.md#container) · [Почему Azure Linux](AMI_v0.1.5_research.md#azure-decision)
+
 > Если v0.1.0 или v0.0.1 уже работает, начните с [обновления с возможностью возврата](HOW_IT_WORKS.md#upgrade). Для первой установки используйте быстрый старт.
 
 ## Быстрый старт
