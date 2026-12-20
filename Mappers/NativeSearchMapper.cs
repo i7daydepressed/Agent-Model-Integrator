@@ -9,7 +9,11 @@ internal static class NativeSearchMapper {
         "id", "model", "commands", "input", "settings", "max_output_tokens"
     };
 
-    public static string? ReadQuery(JsonObject body, IReadOnlySet<string> models) {
+    public static string? ReadQuery(
+        JsonObject body,
+        IReadOnlySet<string> models,
+        out int excerptLimit) {
+        excerptLimit = SearchSourceMapper.MaxExcerptLength;
         // индексированный поиск Codex не разрешает живое обращение к внешнему сервису
         if (body.Any(field => !Fields.Contains(field.Key)) ||
             body["model"] is not JsonValue model || !model.TryGetValue(out string? alias) ||
@@ -21,11 +25,31 @@ internal static class NativeSearchMapper {
         }
 
         // история в input остается в AMI. Не ищем строку в тексте чата и не отбрасываем фильтры молча
-        if (body["commands"] is not JsonObject { Count: 1 } commands ||
+        if (body["commands"] is not JsonObject commands ||
+            commands.Any(field => field.Key is not ("search_query" or "response_length")) ||
             commands["search_query"] is not JsonArray { Count: 1 } queries ||
             queries[0] is not JsonObject { Count: 1 } entry ||
             entry["q"] is not JsonValue query || !query.TryGetValue(out string? text)) {
             return null;
+        }
+        // меняем только размер отрывка в ответе AMI. Строка для проверки допуска остается прежней
+        if (commands.TryGetPropertyValue("response_length", out JsonNode? length)) {
+            if (length is not JsonValue value || !value.TryGetValue(out string? level)) {
+                return null;
+            }
+            switch (level) {
+                case "short":
+                    excerptLimit = 1_000;
+                    break;
+                case "medium":
+                    excerptLimit = 2_000;
+                    break;
+                case "long":
+                    excerptLimit = SearchSourceMapper.MaxExcerptLength;
+                    break;
+                default:
+                    return null;
+            }
         }
         return text;
     }

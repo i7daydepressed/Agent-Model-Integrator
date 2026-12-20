@@ -9,7 +9,7 @@ import time
 from urllib.parse import urlsplit
 
 from check_responses import correct_text, exchange, request
-from fixture_search import PROTOCOL, QUERY, SECOND_URL, SOURCE_URL, UPSTREAM_MARKER
+from fixture_search import LONG_EXCERPT, PROTOCOL, QUERY, SECOND_URL, SOURCE_URL, UPSTREAM_MARKER
 
 
 CLIENT_MARKER = "AMI_FIXTURE_SEARCH_PRIVATE"
@@ -24,6 +24,14 @@ TIMEOUT = "Истекло время ожидания Exa"
 def require(condition, name):
     if not condition:
         raise AssertionError(name)
+
+
+def check_excerpt(text, limit, group):
+    _, title, url, serialized_excerpt = text.split("\n", 3)
+    excerpt = json.loads(serialized_excerpt)
+    require((title, url) == ("Synthetic source", SOURCE_URL), f"{group}: заголовок и адрес")
+    require(len(excerpt.encode("utf-16-le")) == 2 * limit and excerpt.endswith("…")
+            and LONG_EXCERPT.startswith(excerpt[:-1]), f"{group}: предел отрывка вместе с многоточием")
 
 
 def packet(mode, query=QUERY):
@@ -109,6 +117,9 @@ class SearchProbe:
         else:
             require(message in text and SOURCE_URL not in text and source is None, "ожидался безопасный отказ")
             require("источника нет" in text and "адрес из вопроса" in text, "нет источника при отказе")
+            require("Не повторяй запрос" in text and "без нового разрешения пользователя" in text,
+                    "запрет повторного поиска без нового разрешения")
+        return text
 
     def verify_counts(self, name, initialize, notify, call, *, cancelled=0):
         actual = self.fixture()
@@ -196,11 +207,45 @@ class SearchProbe:
         payload = packet("mcp")
         payload["params"]["arguments"]["numResults"] = 2
         self.reply("mcp", payload, message=INVALID)
-        self.reply("mcp", packet("mcp"))
+        text = self.reply("mcp", packet("mcp"))
+        check_excerpt(text, 4000, "mcp/sse/one-use")
         self.reply("mcp", packet("mcp"), message=DENIED)
         self.verify_counts("mcp/sse/one-use", 1, 1, 1)
         self.no_permission()
         self.follow()
+
+    def excerpt_lengths(self):
+        self.fixture({"case": "long_excerpt"})
+        self.permit("native")
+        # первый допустимый запрос ниже должен использовать этот же допуск
+        short = {"search_query": [{"q": QUERY}], "response_length": "short"}
+        invalid = [dict(short, response_length=value) for value in (None, 1000, True, ["short"], "tiny", "Short")]
+        invalid.extend((
+            dict(short, search_query=[{"q": QUERY}, {"q": QUERY}]),
+            dict(short, open=SOURCE_URL),
+            dict(short, search_query=[{"q": QUERY, "domains": ["example.invalid"]}]),
+        ))
+        for commands in invalid:
+            self.reply("native", dict(packet("native"), commands=commands), message=INVALID)
+        duplicate = json.dumps(dict(packet("native"), commands=short))
+        duplicate = duplicate.replace('"response_length": "short"', '"response_length":"short","response_length":"long"')
+        require(self.exchange("native", duplicate.encode())[0] == 400, "повтор размера отрывка в JSON")
+        self.verify_counts("native/length/invalid", 0, 0, 0)
+
+        for level, limit in (("short", 1000), ("medium", 2000), ("long", 4000), (None, 4000)):
+            body = packet("native")
+            if level != "short":
+                self.fixture({"case": "long_excerpt"})
+                self.permit("native")
+            if level is not None:
+                body["commands"]["response_length"] = level
+            text = self.reply("native", body)
+            group = "native/length/" + (level or "default")
+            check_excerpt(text, limit, group)
+            self.reply("native", body, message=DENIED)
+            self.verify_counts(group, 1, 1, 1)
+            self.no_permission()
+            self.follow()
 
     def failures(self):
         cases = ("quota", "redirect", "wrong_id", "bad_json", "bad_media", "bad_url", "two_cards", "disconnect")
@@ -263,7 +308,7 @@ class SearchProbe:
         markers = (*self.sandbox.markers, self.address.path.encode(), QUERY.encode(), CLIENT_MARKER.encode(),
                    UPSTREAM_MARKER.encode())
         require(not any(item in log for item in markers), "тестовая строка, данные клиента или Exa в логах")
-        print(f"PASS: HTTPS-поиск {len(self.scenarios)} групп, "
+        print(f"PASS: HTTPS-поиск, групп проверено {len(self.scenarios)}, "
               f"{sum(item[1] for item in self.scenarios)} initialize, "
               f"{sum(item[2] for item in self.scenarios)} notifications, "
               f"{sum(item[3] for item in self.scenarios)} вызовов имитатора Exa; без утечек и повторов", flush=True)
@@ -273,6 +318,7 @@ def check_search(sandbox):
     probe = SearchProbe(sandbox)
     probe.guards()
     probe.allow_and_validate()
+    probe.excerpt_lengths()
     probe.failures()
     probe.interruptions()
     probe.finish()

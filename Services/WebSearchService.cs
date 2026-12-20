@@ -9,7 +9,11 @@ internal sealed class WebSearchService : IDisposable {
     private readonly SearchPermissionStore permissions = new();
     private readonly ExaSearchClient client = new();
 
-    public async Task<SearchResult> SearchAsync(string mode, string query, CancellationToken cancellation) {
+    public async Task<SearchResult> SearchAsync(
+        string mode,
+        string query,
+        int excerptLimit,
+        CancellationToken cancellation) {
         if (!SearchPermissionStore.IsValidQuery(query)) {
             return SearchResult.Invalid;
         }
@@ -31,7 +35,7 @@ internal sealed class WebSearchService : IDisposable {
 
             SearchSource? source;
             try {
-                source = await client.SearchAsync(query, ConfirmBeforeSending, deadline.Token);
+                source = await client.SearchAsync(query, excerptLimit, ConfirmBeforeSending, deadline.Token);
             } finally {
                 // если до отправки дело не дошло, закрываем только свое старое разрешение
                 if (!consumed) {

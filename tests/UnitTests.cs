@@ -30,9 +30,10 @@ internal static class UnitTests {
         CheckExternalMessages();
         CheckDesktopSearch();
         CheckSearchPermissions();
+        CheckNativeSearchLength();
         CheckSearchSources();
         await CheckRepliesAsync();
-        Console.WriteLine($"PASS: {passed} проверок .NET");
+        Console.WriteLine($"PASS: проверок .NET пройдено {passed}");
         return 0;
     }
 
@@ -581,6 +582,32 @@ internal static class UnitTests {
         }
     }
 
+    private static void CheckNativeSearchLength() {
+        var models = new HashSet<string> { "test" };
+        JsonObject body = RequestBody.Parse("""
+            {"model":"test","commands":{"search_query":[{"q":"запрос"}]},
+             "settings":{"external_web_access":true,"allowed_callers":["direct"]}}
+            """u8, default);
+        JsonObject commands = body["commands"]!.AsObject();
+        string? query = NativeSearchMapper.ReadQuery(body, models, out int limit);
+        Require(query == "запрос" && limit == 4000, "default native search excerpt");
+        foreach ((string level, int expected) in new[] { ("short", 1000), ("medium", 2000), ("long", 4000) }) {
+            commands["response_length"] = level;
+            query = NativeSearchMapper.ReadQuery(body, models, out limit);
+            Require(query == "запрос" && limit == expected, "native search length leaves query unchanged");
+        }
+        foreach (JsonNode? unknown in new JsonNode?[] { null, "Long", "", 1, true, new JsonArray(), new JsonObject() }) {
+            commands["response_length"] = unknown;
+            Require(NativeSearchMapper.ReadQuery(body, models, out _) is null, "invalid native search length");
+        }
+        commands["response_length"] = "short";
+        commands["open"] = new JsonArray();
+        Require(NativeSearchMapper.ReadQuery(body, models, out _) is null, "extra command with length");
+        commands.Remove("open");
+        commands["search_query"]!.AsArray().Add(new JsonObject { ["q"] = "еще" });
+        Require(NativeSearchMapper.ReadQuery(body, models, out _) is null, "two queries with length");
+    }
+
     private static void CheckSearchSources() {
         const string url = "https://example.org/docs";
         const string prefix = "Title: Порядок запуска\nURL: " + url + "\nHighlights:\n";
@@ -600,6 +627,19 @@ internal static class UnitTests {
         item["text"] = prefix + new string('c', 3998) + "😀x";
         string pair = SearchSourceMapper.Parse(reply).Excerpt;
         Require(pair.Length == 3999 && pair.EndsWith('…') && !char.IsSurrogate(pair[^2]), "complete rune");
+
+        foreach (int limit in new[] { 1000, 2000, 4000 }) {
+            string exact = new string('x', limit - 2) + "😀";
+            item["text"] = prefix + exact;
+            Require(SearchSourceMapper.Parse(reply, limit).Excerpt == exact, "complete excerpt at limit");
+            item["text"] = prefix + exact + "x";
+            string shortened = SearchSourceMapper.Parse(reply, limit).Excerpt;
+            Require(shortened == exact[..^2] + "…", "shortened excerpt preserves surrogate pair");
+            item["text"] = prefix + exact + "\nTitle: other";
+            Reject<InvalidDataException>(() => SearchSourceMapper.Parse(reply, limit), "second card beyond limit");
+        }
+        Reject<ArgumentOutOfRangeException>(() => SearchSourceMapper.Parse(reply, 1), "invalid excerpt minimum");
+        Reject<ArgumentOutOfRangeException>(() => SearchSourceMapper.Parse(reply, 4001), "invalid excerpt maximum");
 
         foreach (string untrusted in new[] {
             prefix.Replace("Порядок", "Поря\u202eдок"), prefix.Replace("Порядок", "Заголовок\u2028URL:"),

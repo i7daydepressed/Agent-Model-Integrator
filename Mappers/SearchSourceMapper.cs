@@ -6,7 +6,11 @@ using Ami.Dto;
 namespace Ami.Mappers;
 
 internal static class SearchSourceMapper {
-    public static SearchSource Parse(JsonObject result) {
+    public const int MaxExcerptLength = 4_000;
+
+    public static SearchSource Parse(JsonObject result, int excerptLimit = MaxExcerptLength) {
+        ArgumentOutOfRangeException.ThrowIfLessThan(excerptLimit, 2);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(excerptLimit, MaxExcerptLength);
         if (result.ContainsKey("isError") && (bool?)result["isError"] != false ||
             result["content"] is not JsonArray { Count: 1 } entries ||
             entries[0] is not JsonObject item || (string?)item["type"] != "text" ||
@@ -36,16 +40,19 @@ internal static class SearchSourceMapper {
         if (excerpt.Length == 0 || HasAnotherSource(excerpt)) {
             throw new InvalidDataException();
         }
-        if (excerpt.Length > 4000) {
-            // одна позиция из 4000 нужна для многоточия
-            int end = char.IsHighSurrogate(excerpt[3998]) ? 3998 : 3999;
+        if (excerpt.Length > excerptLimit) {
+            // оставляем место для многоточия и не разрываем пару UTF-16
+            int end = excerptLimit - 1;
+            if (char.IsHighSurrogate(excerpt[end - 1])) {
+                end--;
+            }
             excerpt = excerpt[..end] + "…";
         }
         return new SearchSource(title, url, excerpt);
     }
 
     private static bool HasAnotherSource(string excerpt) {
-        // проверяем все поле до обрезки, в том числе заголовок на границе 4000 символов
+        // проверяем все поле до обрезки, чтобы не пропустить вторую карточку за границей отрывка
         foreach (ReadOnlySpan<char> line in excerpt.AsSpan().EnumerateLines()) {
             ReadOnlySpan<char> field = line.TrimStart();
             if (field.StartsWith("Title:", StringComparison.OrdinalIgnoreCase) ||

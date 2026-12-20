@@ -55,10 +55,10 @@ internal sealed class SearchController : IDisposable {
                 return;
             }
         } else {
-            string? query = NativeSearchMapper.ReadQuery(body, models);
+            string? query = NativeSearchMapper.ReadQuery(body, models, out int excerptLimit);
             SearchResult result = query is null
                 ? SearchResult.Invalid
-                : await service.SearchAsync("native", query, deadline.Token);
+                : await service.SearchAsync("native", query, excerptLimit, deadline.Token);
             reply = NativeSearchMapper.Format(result);
         }
 

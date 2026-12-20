@@ -72,7 +72,7 @@ internal static class McpSearchMapper {
             Text(arguments["query"]) is not string query) {
             return SearchResult.Invalid;
         }
-        return await search.SearchAsync("mcp", query, cancellation);
+        return await search.SearchAsync("mcp", query, SearchSourceMapper.MaxExcerptLength, cancellation);
     }
 
     private static bool IsValidId(JsonValue id) {

@@ -10,6 +10,7 @@ import time
 QUERY = "Синтетическая проверка одной общедоступной страницы"
 SOURCE_URL = "https://example.invalid/ami-search-fixture"
 SECOND_URL = "https://example.invalid/another-fixture-card"
+LONG_EXCERPT = "Synthetic excerpt. 🧭 " + "0123456789" * 410
 UPSTREAM_MARKER = "AMI_FIXTURE_EXA_INTERNAL_DETAIL"
 PROTOCOL = "2025-06-18"
 SESSION = "exa-fixture-session"
@@ -17,7 +18,7 @@ OBJECTIVE = "Return the most relevant public page and the passage answering this
 INITIALIZE = {"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "ami", "version": "0.1.5"}}
 CASES = {
     "json", "sse", "quota", "redirect", "wrong_id", "bad_json", "bad_media", "bad_url", "two_cards",
-    "disconnect", "hold_initialize", "hold_call", "cancel_initialize",
+    "disconnect", "hold_initialize", "hold_call", "cancel_initialize", "long_excerpt",
 }
 ALLOWED_HEADERS = {"host", "accept", "connection", "content-length", "content-type",
                    "mcp-protocol-version", "mcp-session-id"}
@@ -100,7 +101,8 @@ class ExaFixture:
             return self.reply(handler, 200, UPSTREAM_MARKER.encode(), content_type="text/plain")
 
         url = "http://example.invalid/not-https" if case == "bad_url" else SOURCE_URL
-        text = f"Title: Synthetic source\nURL: {url}\nPublished: 2026-01-01\nAuthor: Fixture\nHighlights:\nSynthetic excerpt."
+        excerpt = LONG_EXCERPT if case in ("long_excerpt", "sse") else "Synthetic excerpt."
+        text = f"Title: Synthetic source\nURL: {url}\nPublished: 2026-01-01\nAuthor: Fixture\nHighlights:\n{excerpt}"
         if case == "two_cards":
             text += f"\n\nTitle: Second source\nURL: {SECOND_URL}\nHighlights:\nSecond synthetic excerpt."
         result = {"content": [{"type": "text", "text": text}]}

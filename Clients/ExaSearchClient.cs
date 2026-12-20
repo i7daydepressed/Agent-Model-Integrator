@@ -34,6 +34,7 @@ internal sealed class ExaSearchClient : IDisposable {
 
     public async Task<SearchSource?> SearchAsync(
         string query,
+        int excerptLimit,
         Func<bool> consumePermission,
         CancellationToken cancellation) {
         string? session = await InitializeAsync(cancellation);
@@ -60,7 +61,7 @@ internal sealed class ExaSearchClient : IDisposable {
         using HttpResponseMessage response = await client.SendAsync(
             request, HttpCompletionOption.ResponseHeadersRead, cancellation);
         JsonObject result = await ReadResultAsync(response, 2, cancellation);
-        return SearchSourceMapper.Parse(result);
+        return SearchSourceMapper.Parse(result, excerptLimit);
     }
 
     private async Task<string?> InitializeAsync(CancellationToken cancellation) {
