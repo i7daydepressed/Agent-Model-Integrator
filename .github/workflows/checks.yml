@@ -1,4 +1,4 @@
-name: Agent Model Integrator checks
+name: AMI · Проверка архива, шлюза и отката
 on: [push, pull_request]
 
 permissions:
@@ -6,6 +6,7 @@ permissions:
 
 jobs:
   test:
+    name: Секреты и сборка · Тесты C# и Python · HTTPS · Обновление и возврат
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
