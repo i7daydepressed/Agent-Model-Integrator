@@ -30,20 +30,12 @@ internal sealed class ResponsesController : IDisposable {
             return;
         }
 
-        CancellationToken disconnected = context.RequestAborted;
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(disconnected, stopping);
+        // при остановке сервера или уходе клиента финал писать уже некому
+        using var interrupted = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, stopping);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(interrupted.Token);
         deadline.CancelAfter(timeout);
-        GatewayError? error;
-        try {
-            JsonObject request = await RequestBody.ReadAsync(context.Request, deadline.Token);
-            error = await service.RespondAsync(request, context.Response, deadline.Token, disconnected);
-        } catch (Exception) when (disconnected.IsCancellationRequested || stopping.IsCancellationRequested) {
-            context.Abort();
-            return;
-        } catch (Exception exception) {
-            // исключение транспорта может содержать адрес, заголовки или фрагмент тела
-            error = GatewayError.FromException(exception);
-        }
+        JsonObject request = await RequestBody.ReadAsync(context.Request, deadline.Token);
+        GatewayError? error = await service.RespondAsync(request, context.Response, deadline.Token, interrupted.Token);
         if (error is not null) {
             await error.SendAsync(context);
         }

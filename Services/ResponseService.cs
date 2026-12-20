@@ -26,7 +26,7 @@ internal sealed class ResponseService : IDisposable {
         JsonObject request,
         HttpResponse response,
         CancellationToken cancellation,
-        CancellationToken disconnected) {
+        CancellationToken interrupted) {
         if (request["model"] is not JsonValue model || !model.TryGetValue(out string? alias) ||
             alias is null || !routes.TryGetValue(alias, out CloudRuClient? provider)) {
             return GatewayError.FromInput("unsupported_model");
@@ -57,7 +57,7 @@ internal sealed class ResponseService : IDisposable {
             return GatewayError.Provider(502);
         }
         await using Stream stream = await upstream.Content.ReadAsStreamAsync(cancellation);
-        await ChatResponseMapper.WriteResponseAsync(stream, response, prepared, cancellation, disconnected);
+        await ChatResponseMapper.WriteResponseAsync(stream, response, prepared, cancellation, interrupted);
         return null;
     }
 

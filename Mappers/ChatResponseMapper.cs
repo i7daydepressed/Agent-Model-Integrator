@@ -11,18 +11,16 @@ internal static class ChatResponseMapper {
         HttpResponse downstream,
         PreparedChatRequest request,
         CancellationToken deadline,
-        CancellationToken disconnected) {
+        CancellationToken interrupted) {
         var reply = new ClientReply(downstream, request);
         var parser = new ChatStream(request, reply);
-        using var active = CancellationTokenSource.CreateLinkedTokenSource(deadline, disconnected);
-        CancellationToken cancellation = active.Token;
         try {
-            cancellation.ThrowIfCancellationRequested();
-            await reply.BeginAsync(cancellation);
-            await parser.ReadAsync(upstreamSse, cancellation);
-        } catch (OperationCanceledException) when (disconnected.IsCancellationRequested) {
+            deadline.ThrowIfCancellationRequested();
+            await reply.BeginAsync(deadline);
+            await parser.ReadAsync(upstreamSse, deadline);
+        } catch (Exception) when (interrupted.IsCancellationRequested) {
             downstream.HttpContext.Abort();
-        } catch (ReplyWriteException) when (downstream.HasStarted || reply.AttemptedWrite) {
+        } catch (ReplyWriteException) {
             // после ошибки записи граница кадра может быть потеряна
             downstream.HttpContext.Abort();
         } catch (Exception exception) when (
@@ -30,17 +28,20 @@ internal static class ChatResponseMapper {
             or JsonException or ArgumentException or FormatException
             or OverflowException or OperationCanceledException) {
             if (!downstream.HasStarted) {
-                if (exception is OperationCanceledException) {
+                if (exception is OperationCanceledException or ProviderReplyException) {
                     throw;
                 }
                 throw new InvalidDataException("upstream_stream");
             }
 
             // прежний срок мог истечь, для единственного финала даем короткий срок записи
-            using var failure = CancellationTokenSource.CreateLinkedTokenSource(disconnected);
+            using var failure = CancellationTokenSource.CreateLinkedTokenSource(interrupted);
             failure.CancelAfter(TimeSpan.FromMilliseconds(250));
             try {
-                await reply.FailAsync(exception is OperationCanceledException, failure.Token);
+                await reply.FailAsync(
+                    exception is OperationCanceledException,
+                    failure.Token,
+                    exception as ProviderReplyException);
             } catch (ReplyWriteException) {
                 downstream.HttpContext.Abort();
             }

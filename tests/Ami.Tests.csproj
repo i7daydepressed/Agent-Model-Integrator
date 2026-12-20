@@ -10,7 +10,9 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../AgentModelIntegrator.csproj" />
+    <Compile Include="FailingWriteStream.cs" />
     <Compile Include="SingleByteStream.cs" />
+    <Compile Include="StartedResponseFeature.cs" />
     <Compile Include="UnitTests.cs" />
   </ItemGroup>
 </Project>

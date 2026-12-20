@@ -11,7 +11,6 @@ internal sealed class ClientReply(HttpResponse response, PreparedChatRequest req
     private readonly long created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     private int sequence;
     private bool terminalSent;
-    public bool AttemptedWrite { get; private set; }
 
     public async Task BeginAsync(CancellationToken cancellation) {
         if (!request.Streaming) {
@@ -72,12 +71,17 @@ internal sealed class ClientReply(HttpResponse response, PreparedChatRequest req
         await FinishAsync(status, body, cancellation);
     }
 
-    public async Task FailAsync(bool timeout, CancellationToken cancellation) {
+    public async Task FailAsync(
+        bool timeout,
+        CancellationToken cancellation,
+        ProviderReplyException? failure = null) {
         // даже при ошибке второй команды первая не должна попасть в итог
         Dictionary<string, object?> body = Snapshot("failed", [], null);
         body["error"] = new {
             code = timeout ? "upstream_timeout" : "upstream_error",
-            message = timeout ? "Время ожидания модели истекло." : "Не удалось получить корректный ответ модели."
+            message = timeout
+                ? "Время ожидания модели истекло."
+                : failure?.PublicReason ?? "Не удалось получить корректный ответ модели."
         };
         try {
             await FinishAsync("failed", body, cancellation);
@@ -105,11 +109,10 @@ internal sealed class ClientReply(HttpResponse response, PreparedChatRequest req
     private async Task WriteAsync(string data, CancellationToken cancellation) {
         // проверяем срок до начала кадра, чтобы ошибка чтения еще могла получить финал
         cancellation.ThrowIfCancellationRequested();
-        AttemptedWrite = true;
         try {
             await response.WriteAsync(data, cancellation);
             await response.Body.FlushAsync(cancellation);
-        } catch (Exception exception) when (exception is IOException or InvalidOperationException or OperationCanceledException) {
+        } catch (Exception exception) {
             throw new ReplyWriteException(exception);
         }
     }

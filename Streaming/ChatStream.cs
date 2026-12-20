@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using Ami.Dto;
+using Ami.Exceptions;
 using Ami.Serialization;
 using Ami.Services;
 
@@ -76,7 +77,11 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
         long cached = usageFrame["prompt_tokens_details"]?["cached_tokens"]?.GetValue<long>() ?? 0;
         long? reasoning = usageFrame["completion_tokens_details"]?["reasoning_tokens"]?.GetValue<long>();
         var providerUsage = new ProviderUsage(input, cached, output, total, reasoning);
-        return TokenAccountingService.Normalize(providerUsage, request.CacheConvention);
+        try {
+            return TokenAccountingService.Normalize(providerUsage, request.CacheConvention);
+        } catch (Exception error) when (error is InvalidDataException or OverflowException) {
+            throw ProviderReplyException.UsageMismatch();
+        }
     }
 
     private static long ReadCounter(JsonNode usageFrame, string name) =>
@@ -156,7 +161,7 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
     private void SpendOutputBytes(string value) {
         outputBytes += StrictUtf8.GetByteCount(value);
         if (outputBytes > MaximumOutputBytes) {
-            throw UpstreamError();
+            throw ProviderReplyException.OutputLimit();
         }
     }
 

@@ -75,6 +75,7 @@ internal static class Program {
         var models = new ModelsController(catalog);
         using var responses = new ResponsesController(service, settings, stopping);
         var router = new LocalRouter(address, models, responses);
+        app.UseMiddleware<GlobalExceptionHandler>(stopping);
         app.Run(router.HandleAsync);
         app.Lifetime.ApplicationStarted.Register(ReportReady);
         await app.RunAsync();

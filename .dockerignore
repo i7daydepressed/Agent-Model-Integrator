@@ -38,5 +38,7 @@ Streaming/*
 !tests/
 tests/*
 !tests/Ami.Tests.csproj
+!tests/FailingWriteStream.cs
 !tests/SingleByteStream.cs
+!tests/StartedResponseFeature.cs
 !tests/UnitTests.cs

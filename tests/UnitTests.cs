@@ -21,6 +21,9 @@ internal static class UnitTests {
         CheckCompactionMode();
         CheckAddresses();
         await CheckControllersAsync();
+        await CheckGlobalExceptionHandlerAsync();
+        await CheckStreamCancellationAsync();
+        await CheckFailedWritesAsync();
         CheckCredentials();
         CheckUsage();
         CheckRequestMapping();
@@ -111,6 +114,122 @@ internal static class UnitTests {
         context.Features.Get<IHttpRequestFeature>()!.RawTarget = address.Prefix + target;
         context.Response.Body = new MemoryStream();
         return context;
+    }
+
+    private static async Task CheckGlobalExceptionHandlerAsync() {
+        var address = new LocalAddress(4080, "ami-" + new string('c', 48));
+        const string marker = "private-test-value";
+        foreach ((Exception problem, int status, string code) in new (Exception, int, string)[] {
+            (new InvalidOperationException(marker), 500, "gateway_error"),
+            (new RequestValidationException(marker), 400, "invalid_request"),
+            (new BadHttpRequestException(marker, 413), 413, "request_too_large"),
+            (new HttpRequestException(marker), 502, "provider_error"),
+            (new OperationCanceledException(marker), 504, "timeout")
+        }) {
+            DefaultHttpContext context = CreateContext(address, "GET", "/models");
+            context.Response.Headers["X-Fixture"] = marker;
+            context.Response.ContentLength = 321;
+            var handler = new GlobalExceptionHandler(_ => throw problem, CancellationToken.None);
+            await handler.InvokeAsync(context);
+
+            byte[] data = ((MemoryStream)context.Response.Body).ToArray();
+            JsonNode? body = JsonNode.Parse(data);
+            Require(context.Response.StatusCode == status && (string?)body?["error"]?["code"] == code,
+                "global error " + code);
+            Require(!Encoding.UTF8.GetString(data).Contains(marker) &&
+                    !context.Response.Headers.ContainsKey("X-Fixture") &&
+                    context.Response.Headers.CacheControl == "no-store" &&
+                    context.Response.Headers.XContentTypeOptions == "nosniff" &&
+                    context.Response.ContentLength != 321, "safe HTTP error " + code);
+        }
+
+        var cancelled = new CancellationToken(canceled: true);
+        var failing = new GlobalExceptionHandler(_ => throw new IOException(marker), CancellationToken.None);
+        DefaultHttpContext disconnected = CreateContext(address, "POST", "/responses");
+        disconnected.RequestAborted = cancelled;
+        await failing.InvokeAsync(disconnected);
+        Require(disconnected.Response.Body.Length == 0, "disconnected client");
+
+        DefaultHttpContext stopped = CreateContext(address, "GET", "/health");
+        var stopping = new GlobalExceptionHandler(_ => throw new OperationCanceledException(marker), cancelled);
+        await stopping.InvokeAsync(stopped);
+        Require(stopped.Response.Body.Length == 0, "application stopping");
+
+        DefaultHttpContext streaming = CreateContext(address, "POST", "/responses");
+        streaming.Features.Set<IHttpResponseFeature>(new StartedResponseFeature());
+        streaming.Response.Body.WriteByte(42);
+        await failing.InvokeAsync(streaming);
+        Require(streaming.Response.Body.Length == 1 && streaming.Response.StatusCode == 200,
+            "never append JSON to a started response");
+
+        DefaultHttpContext invalid = CreateContext(address, "POST", "/responses");
+        GatewaySettings settings = GatewaySettings.Load();
+        using var service = new ResponseService(settings, "local-test");
+        var models = new ModelsController(ModelCatalog.Build(settings.Routes, 258000));
+        using var responses = new ResponsesController(service, settings, CancellationToken.None);
+        var router = new LocalRouter(address, models, responses);
+        var application = new GlobalExceptionHandler(router.HandleAsync, CancellationToken.None);
+        await application.InvokeAsync(invalid);
+        Require(invalid.Response.StatusCode == 400 && invalid.Response.Body.Length > 0, "empty POST through router");
+    }
+
+    private static async Task CheckStreamCancellationAsync() {
+        var route = new ChatAdapterOptions("test", "provider", CacheConvention.SeparateFromInputAndTotal);
+        var request = new JsonObject { ["model"] = "test", ["input"] = "test", ["stream"] = true };
+        PreparedChatRequest prepared = ChatRequestMapper.Prepare(request, route, default);
+        foreach (bool stopServer in new[] { false, true }) {
+            var context = new DefaultHttpContext();
+            context.Features.Set<IHttpResponseFeature>(new StartedResponseFeature());
+            using var body = new MemoryStream();
+            context.Response.Body = body;
+            using var stopping = new CancellationTokenSource();
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
+
+            // первое чтение провайдера происходит после выдачи response.created
+            Action cancel = stopServer ? stopping.Cancel : deadline.Cancel;
+            using var upstream = new SingleByteStream([42], cancel);
+            await ChatResponseMapper.WriteResponseAsync(upstream, context.Response, prepared, deadline.Token, stopping.Token);
+            string events = Encoding.UTF8.GetString(body.ToArray());
+            Require(events.Contains("response.created"), "stream began before cancellation");
+            if (stopServer) {
+                Require(!events.Contains("response.failed") && !events.Contains("upstream_timeout"),
+                    "shutdown is not a provider timeout");
+            } else {
+                Require(events.Split("response.failed").Length == 2 && events.Contains("upstream_timeout"),
+                    "one terminal event after the deadline");
+            }
+        }
+    }
+
+    private static async Task CheckFailedWritesAsync() {
+        var address = new LocalAddress(4080, "ami-" + new string('c', 48));
+        var models = new ModelsController("[]"u8.ToArray());
+        var route = new ChatAdapterOptions("test", "provider", CacheConvention.SeparateFromInputAndTotal);
+        const string chunk = """{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}""";
+        byte[] events = Encoding.UTF8.GetBytes($"data: {chunk}\n\ndata: [DONE]\n\n");
+
+        async Task SendReplyAsync(HttpContext context, bool stream) {
+            var request = new JsonObject { ["model"] = "test", ["input"] = "test", ["stream"] = stream };
+            PreparedChatRequest prepared = ChatRequestMapper.Prepare(request, route, default);
+            using var upstream = new MemoryStream(events);
+            await ChatResponseMapper.WriteResponseAsync(upstream, context.Response, prepared, default, default);
+        }
+
+        foreach (RequestDelegate respond in new RequestDelegate[] {
+            HealthController.GetAsync,
+            models.GetAsync,
+            GatewayError.Busy.SendAsync,
+            _ => throw new InvalidOperationException("fixture"),
+            context => SendReplyAsync(context, false),
+            context => SendReplyAsync(context, true)
+        }) {
+            var handler = new GlobalExceptionHandler(respond, default);
+            DefaultHttpContext context = CreateContext(address, "GET", "/health");
+            using var output = new FailingWriteStream();
+            context.Response.Body = output;
+            await handler.InvokeAsync(context);
+            Require(output.Attempts == 1 && output.Length == 0, "no second write on transport failure");
+        }
     }
 
     private static async Task CheckControllersAsync() {

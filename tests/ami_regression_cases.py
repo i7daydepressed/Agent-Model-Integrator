@@ -77,6 +77,7 @@ def handle_regression(handler, mode, data):
         "REG_SURROGATE",
         "REG_DUP_ARG",
         "REG_BROKEN_USAGE",
+        "REG_OUTPUT_LIMIT",
     }:
         return False
 
@@ -120,6 +121,17 @@ def handle_regression(handler, mode, data):
         if mode == "REG_DUP_ARG":
             command["function"]["arguments"] = '{"key":1,"key":2}'
         chunk({"role": "assistant", "tool_calls": [command]})
+    elif mode == "REG_OUTPUT_LIMIT":
+        # id, имя и аргументы вместе на один байт больше предела, каждый кадр меньше предела
+        identifier, name = "limit_id", "get_value"
+        chunk({"tool_calls": [{"index": 0, "id": identifier, "type": "function", "function": {"name": name}}]})
+        length = 1024 * 1024 + 1 - len(identifier) - len(name)
+        prefix = '{"key":"' + PRIVATE_ARGUMENT
+        arguments = prefix + "a" * (length - len(prefix) - 2) + '"}'
+        for offset in range(0, len(arguments), 65536):
+            part = arguments[offset:offset + 65536]
+            chunk({"tool_calls": [{"index": 0, "function": {"arguments": part}}]})
+        send_call = True
     elif mode == "REG_NOTE_COLLISION":
         # коллизия во второй команде не должна выпустить первую
         for index, identifier in enumerate(("first_call", EXTERNAL_ID)):
@@ -249,6 +261,9 @@ def _cases():
     yield "client_metadata", _request(client_metadata={"id": "user-side"}), "text"
     yield "no_parallel", _request("PAIR", tools=[_function()], parallel_tool_calls=False), "failed"
     yield "event_error", _request("REG_EVENT_ERROR"), "failed"
+    for streamed in (True, False):
+        request = _request("REG_OUTPUT_LIMIT", stream=streamed, tools=[_function()])
+        yield "output_limit_" + str(streamed), request, "failed" if streamed else "failed_json"
     yield "usage_late", _request("REG_BROKEN_USAGE"), "late"
     yield "usage_json", _request("REG_BROKEN_USAGE", stream=False), "failed_json"
     for mode in ("REG_SURROGATE", "REG_DUP_ARG"):
@@ -438,6 +453,20 @@ def run_cases(base_url, count_requests):
             expected_count = 0 if expectation in {"invalid", "limit"} else 1
             _check(row["requests"] == expected_count, "provider_count")
             _verify(status, headers, text, expectation, request["stream"])
+            if name.startswith(("usage_", "output_limit_")) or name in ("late_error", "late_error_json"):
+                if request["stream"]:
+                    error = _events(text)[-1]["response"]["error"]
+                    _check(error["code"] == "upstream_error", "stream_error_code")
+                else:
+                    error = json.loads(text)["error"]
+                    _check(error["code"] == "provider_error", "json_error_code")
+                message = error["message"].removeprefix("AMI. ")
+                if name.startswith("usage_"):
+                    _check(message == "Счётчики токенов в ответе модели не согласуются. Ответ не подтверждён.", "usage_diagnostic")
+                elif name.startswith("output_limit_"):
+                    _check(message == "Ответ модели превысил суммарный лимит AMI в 1 МиБ. Ответ не подтверждён.", "output_diagnostic")
+                else:
+                    _check(message == "Не удалось получить корректный ответ модели.", "general_diagnostic")
             row["passed"] = True
         except Exception as error:
             # исключения транспорта могут содержать адрес или тело ответа
