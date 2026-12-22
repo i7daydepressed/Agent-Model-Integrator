@@ -106,8 +106,12 @@ class DistributionTests(unittest.TestCase):
                 ("docs/v0.1.0/AMI_v0.1.0_TZ.md", False),
                 ("docs/v0.1.0/other.md", False),
                 ("docs/v0.1.0/.env", True),
+                ("docs/v0.1.5/AMI_v0.1.5_TZ.md", False),
+                ("docs/v0.1.5/.env", True),
+                ("docs/v0.1.5/fixture.key", True),
                 ("docs/codex/ai_work_log.md", True),
                 ("docs/codex/impl_notes.md", True),
+                ("docs/codex/steps/v0.2.0/001.md", True),
                 ("docs/private.txt", True),
                 (".env", True),
             ):
@@ -121,16 +125,20 @@ class DistributionTests(unittest.TestCase):
 
     def test_release_has_migration_makefile_and_matching_checksum(self):
         active_docs = (
-            "AMI_v0.1.0_to_v0.1.5_migration.md",
-            "AMI_v0.1.5_TZ.md",
-            "AMI_v0.1.5_package_plan.md",
-            "AMI_v0.1.5_research.md",
+            "AMI_v0.1.5_to_v0.2.0_migration.md",
+            "AMI_v0.2.0_TZ.md",
+            "AMI_v0.2.0_package_plan.md",
+            "AMI_v0.2.0_research.md",
         )
         archived_docs = (
             "docs/v0.0.1/initial_to_v0.0.1_migration.md",
             "docs/v0.1.0/AMI_v0.0.1_to_v0.1.0_migration.md",
             "docs/v0.1.0/AMI_v0.1.0_TZ.md",
             "docs/v0.1.0/AMI_v0.1.0_package_plan.md",
+            "docs/v0.1.5/AMI_v0.1.0_to_v0.1.5_migration.md",
+            "docs/v0.1.5/AMI_v0.1.5_TZ.md",
+            "docs/v0.1.5/AMI_v0.1.5_package_plan.md",
+            "docs/v0.1.5/AMI_v0.1.5_research.md",
         )
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             destination = Path(tmp)
@@ -154,7 +162,7 @@ class DistributionTests(unittest.TestCase):
                     self.assertEqual(bundle.read("AgentModelIntegrator/" + name), data)
                     self.assertEqual((destination / "AgentModelIntegrator" / name).read_bytes(), data)
                 self.assertNotIn(".env", paths)
-                self.assertFalse(any(p.startswith((".git/", "RELEASE-")) for p in paths))
+                self.assertFalse(any(p.startswith((".git/", "docs/codex/", "RELEASE-")) for p in paths))
                 ignore_rules = bundle.read("AgentModelIntegrator/.gitignore").decode().splitlines()
                 self.assertIn("/docs/*", ignore_rules)
             with tempfile.TemporaryDirectory() as second:
