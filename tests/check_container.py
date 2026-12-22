@@ -91,7 +91,7 @@ def check_sandbox(sandbox: Sandbox, *, layers=False):
     require(
         labels["com.docker.compose.project"] == sandbox.project
         and labels["com.docker.compose.service"] == "bridge"
-        and labels["org.opencontainers.image.version"] == "0.1.5-dev"
+        and labels["org.opencontainers.image.version"] == "0.1.5"
         and sandbox.project.startswith("ami-test-"),
         "Экспорт возможен только на стенде",
     )

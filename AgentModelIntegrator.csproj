@@ -3,7 +3,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>Ami</RootNamespace>
     <AssemblyName>ami</AssemblyName>
-    <Version>0.1.5-dev</Version>
+    <Version>0.1.5</Version>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

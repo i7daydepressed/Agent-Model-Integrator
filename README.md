@@ -1,8 +1,12 @@
 # Agent Model Integrator
 
-**AMI** подключает Codex к **GigaChat 4 708B** через Cloud.ru. Локальная служба на C# принимает запросы Responses, переводит их в Chat Completions и возвращает текст или вызовы инструментов. В этой ветке разрабатывается **0.1.5-dev**. Последний выпуск — [v0.1.0](https://github.com/i7daydepressed/Agent-Model-Integrator/releases/tag/v0.1.0).
+**AMI** подключает Codex к **GigaChat 4 708B** через Cloud.ru. Локальная служба на C# принимает запросы Responses, переводит их в Chat Completions и возвращает текст или вызовы инструментов.
 
-В этой ветке AMI запускается на вашем компьютере в Docker с Azure Linux. Запросы к модели уходят в Cloud.ru. [Что изолирует Docker](HOW_IT_WORKS.md#container) · [Почему Azure Linux](AMI_v0.1.5_research.md#azure-decision) · [Какие предупреждения о библиотеках остаются открытыми](AMI_v0.1.5_research.md#candidate-verification)
+**[Экспериментальный выпуск v0.1.5](https://github.com/i7daydepressed/Agent-Model-Integrator/releases/tag/v0.1.5)** · [Скачать ZIP](https://github.com/i7daydepressed/Agent-Model-Integrator/releases/download/v0.1.5/AgentModelIntegrator.zip) · [SHA-256](https://github.com/i7daydepressed/Agent-Model-Integrator/releases/download/v0.1.5/AgentModelIntegrator.zip.sha256)
+
+AMI запускается на вашем компьютере в Docker с Azure Linux. Запросы к модели уходят в Cloud.ru. [Что изолирует Docker](HOW_IT_WORKS.md#container) · [Почему Azure Linux](AMI_v0.1.5_research.md#azure-decision) · [Какие предупреждения о библиотеках остаются открытыми](AMI_v0.1.5_research.md#candidate-verification)
+
+> **Ограничения.** Оба способа поиска проверены на стенде. В окне Desktop ещё нужно подтвердить вызов каждого из них и показ источников. При одновременном старте запросов в двух чатах Cloud.ru может [вернуть 429](AMI_v0.1.5_research.md#parallel-requests).
 
 > Если v0.1.0 или v0.0.1 уже работает, начните с [обновления с возможностью возврата](HOW_IT_WORKS.md#upgrade). Для первой установки используйте быстрый старт.
 
@@ -35,4 +39,4 @@
 
 [Как работает AMI](HOW_IT_WORKS.md) · [Все возможности](HOW_IT_WORKS.md#areas) · [Карта классов](HOW_IT_WORKS.md#architecture) · [Сжатие истории](HOW_IT_WORKS.md#context) · [Безопасность](HOW_IT_WORKS.md#security) · [Обновления контейнера](AMI_v0.1.5_research.md#azure-maintenance) · [Команды](HOW_IT_WORKS.md#commands) · [Решение проблем](HOW_IT_WORKS.md#troubleshooting) · [Переход к v0.1.0](docs/v0.1.0/AMI_v0.0.1_to_v0.1.0_migration.md)
 
-**Разработка v0.1.5** · [Черновик перехода](AMI_v0.1.0_to_v0.1.5_migration.md) · [Исследования](AMI_v0.1.5_research.md)
+**v0.1.5** · [Что изменилось с v0.1.0](AMI_v0.1.0_to_v0.1.5_migration.md) · [Исследования](AMI_v0.1.5_research.md)

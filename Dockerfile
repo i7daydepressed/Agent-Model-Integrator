@@ -24,7 +24,7 @@ RUN --network=none dotnet restore tests/Ami.Tests.csproj --source /source \
     && dotnet run --project tests/Ami.Tests.csproj -c Release --no-restore
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-azurelinux3.0-distroless-extra@sha256:5efca42a75c78c16876e36912483be9152f5b26948a83500c364a2a0c9d61b04
-LABEL org.opencontainers.image.title="Agent Model Integrator" org.opencontainers.image.version="0.1.5-dev"
+LABEL org.opencontainers.image.title="Agent Model Integrator" org.opencontainers.image.version="0.1.5"
 WORKDIR /app
 COPY --from=build --chmod=0444 /publish/ami.dll /publish/ami.deps.json /publish/ami.runtimeconfig.json /publish/appsettings.json ./
 COPY --from=build --chmod=0555 /publish/ami /app/ami
