@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Version>0.2.0-probe.22</Version>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs;ProbeVault.cs;ProbeCatalog.cs" />
+    <Compile Include="../../Api/GlobalExceptionHandler.cs;../../Api/GatewayError.cs;../../Api/JsonResponseWriter.cs" />
+    <Compile Include="../../Configuration/LocalAddress.cs;../../Exceptions/RequestValidationException.cs;../../Exceptions/ProviderReplyException.cs" />
+  </ItemGroup>
+</Project>

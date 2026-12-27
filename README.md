@@ -2,7 +2,7 @@
 
 **AMI** подключает Codex к **GigaChat 4 708B** через Cloud.ru. Локальная служба на C# принимает запросы Responses, переводит их в Chat Completions и возвращает текст или вызовы инструментов.
 
-**В разработке · v0.2.0** — [фоновый запуск на macOS без Docker, окно ключей и выбор моделей Cloud.ru и Sber AI Studio прямо в чате](AMI_v0.1.5_to_v0.2.0_migration.md). Пока в этой ветке работает шлюз v0.1.5. Инструкция ниже относится к запуску в Docker.
+**В разработке · v0.2.0** — [фоновый запуск на macOS без Docker, окно ключей и выбор моделей Cloud.ru и Sber AI Studio прямо в чате](AMI_v0.1.5_to_v0.2.0_migration.md). Для Mac есть [отдельный прототип 022](AMI_v0.2.0_research.md#choices) с имитаторами. Инструкция ниже относится к действующему шлюзу v0.1.5 в Docker.
 
 **[Экспериментальный выпуск v0.1.5](https://github.com/i7daydepressed/Agent-Model-Integrator/releases/tag/v0.1.5)** · [Скачать ZIP](https://github.com/i7daydepressed/Agent-Model-Integrator/releases/download/v0.1.5/AgentModelIntegrator.zip) · [SHA-256](https://github.com/i7daydepressed/Agent-Model-Integrator/releases/download/v0.1.5/AgentModelIntegrator.zip.sha256)
 
