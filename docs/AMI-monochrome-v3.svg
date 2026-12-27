@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 1024 1024">
+ <rect width="1024" height="1024" fill="#000"/>
+ <defs>
+  <!-- Distinct, abstract provider emblems rather than brand logos -->
+  <g id="provider-a">
+   <circle r="42" fill="#000" stroke="#fff" stroke-width="14"/>
+   <path d="M0 -24V24M-21 -12L21 12M-21 12L21 -12" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
+   <circle r="6" fill="#fff"/>
+  </g>
+  <g id="provider-b">
+   <rect x="-42" y="-42" width="84" height="84" rx="16" fill="#000" stroke="#fff" stroke-width="14"/>
+   <path d="M-25 0H25M-12 -12L-25 0L-12 12M12 -12L25 0L12 12" fill="none" stroke="#fff" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="provider-c">
+   <path d="M0 -47L41 -24V24L0 47L-41 24V-24Z" fill="#000" stroke="#fff" stroke-width="13" stroke-linejoin="round"/>
+   <path d="M0 -22L20 -10V12L0 24L-20 12V-10Z M0 -22V24 M-20 -10L20 12 M20 -10L-20 12" stroke="#fff" stroke-width="5" fill="none" stroke-linejoin="round"/>
+   <circle r="6" fill="#fff"/>
+  </g>
+  <g id="terminal">
+   <rect x="-55" y="-41" width="110" height="82" rx="16" fill="#000" stroke="#fff" stroke-width="15"/>
+   <path d="M-28 -17 L-11 0 L-28 17 M5 17 H28" fill="none" stroke="#fff" stroke-width="10" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="desktop">
+   <rect x="-55" y="-41" width="110" height="82" rx="13" fill="#000" stroke="#fff" stroke-width="14"/>
+   <path d="M-47 -17H47M-16 -17V34M-5 -3H28M-5 11H19" stroke="#fff" stroke-width="7" stroke-linecap="round"/>
+   <circle cx="-36" cy="-29" r="3.5" fill="#fff"/><circle cx="-22" cy="-29" r="3.5" fill="#fff"/>
+  </g>
+  <g id="editor">
+   <rect x="-55" y="-41" width="110" height="82" rx="13" fill="#000" stroke="#fff" stroke-width="14"/>
+   <path d="M-47 -17H47M-32 -3L-41 8L-32 19M-12 -3L-3 8L-12 19M13 -3H34M13 12H27" stroke="#fff" stroke-width="7" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+   <circle cx="-36" cy="-29" r="3.5" fill="#fff"/><circle cx="-22" cy="-29" r="3.5" fill="#fff"/>
+  </g>
+  <g id="chat-stack-a">
+   <rect x="-8" y="-41" width="57" height="48" rx="8" fill="#000" stroke="#fff" stroke-width="5"/>
+   <rect x="-20" y="-30" width="57" height="48" rx="8" fill="#000" stroke="#fff" stroke-width="5"/>
+   <path d="M-32 -8Q-32 -18 -22 -18H18Q28 -18 28 -8V22Q28 32 18 32H-3L-17 43V32H-22Q-32 32 -32 22Z" fill="#000" stroke="#fff" stroke-width="9" stroke-linejoin="round"/>
+   <path d="M-13 -1H13M-13 12H4" fill="none" stroke="#fff" stroke-width="5.5" stroke-linecap="round"/>
+  </g>
+  <g id="chat-stack-b">
+   <rect x="-8" y="-41" width="55" height="51" rx="6" fill="#000" stroke="#fff" stroke-width="5"/>
+   <rect x="-20" y="-29" width="55" height="51" rx="6" fill="#000" stroke="#fff" stroke-width="5"/>
+   <rect x="-32" y="-17" width="55" height="51" rx="6" fill="#000" stroke="#fff" stroke-width="9"/>
+   <path d="M-17 -4H8M-17 9H8M-17 22H-1" stroke="#fff" stroke-width="5.5" fill="none" stroke-linecap="round"/>
+  </g>
+ </defs>
+ <g fill="none" stroke="#fff" stroke-width="15" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Provider fan-in -->
+  <path d="M166 270H217Q242 270 242 295V487Q242 512 267 512H300"/>
+  <path d="M166 512H300"/>
+  <path d="M166 754H217Q242 754 242 729V537Q242 512 267 512H300"/>
+  <!-- Gateway fan-out -->
+  <path d="M466 512H510Q535 512 535 487V295Q535 270 560 270H581"/>
+  <path d="M466 512H581"/>
+  <path d="M466 512H510Q535 512 535 537V729Q535 754 560 754H581"/>
+  <!-- Each harness fans out to its chats -->
+  <path d="M691 270H729Q752 270 752 247V223Q752 200 775 200H837 M752 270V317Q752 340 775 340H837"/>
+  <path d="M691 512H729Q752 512 752 489V465Q752 442 775 442H837 M752 512V559Q752 582 775 582H837"/>
+  <path d="M691 754H729Q752 754 752 731V707Q752 684 775 684H837 M752 754V801Q752 824 775 824H837"/>
+ </g>
+ <!-- Providers -->
+ <use href="#provider-a" x="124" y="270"/><use href="#provider-b" x="124" y="512"/><use href="#provider-c" x="124" y="754"/>
+ <!-- AMI adapter; bidirectional arrow paths encode conversion -->
+ <rect x="294" y="422" width="178" height="178" rx="43" stroke="#fff" stroke-width="16" fill="#000"/>
+ <text x="383" y="532" font-family="Helvetica Neue,Helvetica,Arial,sans-serif" font-size="54" font-weight="700" text-anchor="middle" fill="#fff" letter-spacing="1">AMI</text>
+ <!-- Harnesses -->
+ <use href="#terminal" x="636" y="270"/><use href="#desktop" x="636" y="512"/><use href="#editor" x="636" y="754"/>
+ <!-- Conversation groups -->
+ <use href="#chat-stack-a" x="866" y="194"/><use href="#chat-stack-b" x="866" y="334"/>
+ <use href="#chat-stack-a" x="866" y="436"/><use href="#chat-stack-b" x="866" y="576"/>
+ <use href="#chat-stack-a" x="866" y="678"/><use href="#chat-stack-b" x="866" y="818"/>
+</svg>

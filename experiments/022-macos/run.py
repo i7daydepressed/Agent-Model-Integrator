@@ -28,7 +28,11 @@ def build(root):
     service = contents / "Resources" / "Service"
     service.mkdir(parents=True)
     binary.parent.mkdir()
-    plist = dict(CFBundleExecutable=binary.name, CFBundleName="AMI Probe",
+    icon = contents / "Resources" / "AMI.icns"
+    source = HERE.parents[1] / "docs" / "AMI-monochrome-v3.svg"
+    subprocess.run(["/usr/bin/sips", "-s", "format", "icns", source, "--out", icon], check=True)
+    plist = dict(CFBundleIconFile=icon.name,
+                 CFBundleExecutable=binary.name, CFBundleName="AMI Probe",
                  CFBundleIdentifier="local.ami.probe.p" + uuid.uuid4().hex,
                  CFBundlePackageType="APPL", CFBundleVersion="22", LSUIElement=True)
     (contents / "Info.plist").write_bytes(plistlib.dumps(plist))

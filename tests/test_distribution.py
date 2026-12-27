@@ -112,6 +112,9 @@ class DistributionTests(unittest.TestCase):
                 ("docs/codex/ai_work_log.md", True),
                 ("docs/codex/impl_notes.md", True),
                 ("docs/codex/steps/v0.2.0/001.md", True),
+                ("docs/AMI-monochrome-v3.svg", False),
+                ("docs/AMI_gateway_comparison.md", False),
+                ("docs/AMI-monochrome-v3.png", True),
                 ("docs/private.txt", True),
                 (".env", True),
             ):
@@ -130,7 +133,9 @@ class DistributionTests(unittest.TestCase):
             "AMI_v0.2.0_package_plan.md",
             "AMI_v0.2.0_research.md",
         )
-        archived_docs = (
+        public_docs = (
+            "docs/AMI-monochrome-v3.svg",
+            "docs/AMI_gateway_comparison.md",
             "docs/v0.0.1/initial_to_v0.0.1_migration.md",
             "docs/v0.1.0/AMI_v0.0.1_to_v0.1.0_migration.md",
             "docs/v0.1.0/AMI_v0.1.0_TZ.md",
@@ -154,10 +159,10 @@ class DistributionTests(unittest.TestCase):
                 paths = {name.removeprefix("AgentModelIntegrator/") for name in bundle.namelist()}
                 self.assertEqual(len(bundle.namelist()), len(paths))
                 self.assertEqual(paths, set(FILES))
-                self.assertEqual({path for path in paths if path.startswith("docs/")}, set(archived_docs))
+                self.assertEqual({path for path in paths if path.startswith("docs/")}, set(public_docs))
                 self.assertEqual({path for path in paths if path.startswith("AMI_")}, set(active_docs))
                 common = ("README.md", "AGENTS.md", "HOW_IT_WORKS.md", "Makefile", ".env.example")
-                for name in (*common, *active_docs, *archived_docs):
+                for name in (*common, *active_docs, *public_docs):
                     data = (ROOT / name).read_bytes()
                     self.assertEqual(bundle.read("AgentModelIntegrator/" + name), data)
                     self.assertEqual((destination / "AgentModelIntegrator" / name).read_bytes(), data)

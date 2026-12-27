@@ -122,6 +122,8 @@ AMI принимает то же событие в истории следующ
 
 Чтобы проследить одно сообщение, начните с `ResponsesController.PostAsync` и перейдите к `ResponseService.RespondAsync`. Каждый тип объявлен в отдельном файле. В дереве показаны исходники C# и файл настроек поставки v0.1.5.
 
+Макет [022.2](AMI_v0.2.0_research.md#preview-022) в `experiments/022-window` не входит в шлюз. Его `Program.cs` выбирает запуск или съёмку, `PreviewApplication.cs` создаёт приложение Avalonia, `StatusWindow.cs` показывает учебные подключения и отказ Cloud.ru.
+
 [Эксперимент 022](AMI_v0.2.0_research.md#choices) хранится отдельно в `experiments/022-macos` в репозитории и не входит в архив шлюза. Его `Program.cs` запускает локальную пробную службу, `ProbeCatalog.cs` различает три учебных маршрута, `ProbeVault.cs` связывает C# с временным хранилищем. В `main.swift` находятся окно и управление процессом, в `FixtureVault.swift` — работа с учебными записями.
 
 ```text

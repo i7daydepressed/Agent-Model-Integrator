@@ -81,6 +81,8 @@ FILES = (
     "Streaming/ServerEvents.cs",
     "appsettings.json",
     "compose.yaml",
+    "docs/AMI-monochrome-v3.svg",
+    "docs/AMI_gateway_comparison.md",
     "docs/v0.0.1/initial_to_v0.0.1_migration.md",
     "docs/v0.1.0/AMI_v0.0.1_to_v0.1.0_migration.md",
     "docs/v0.1.0/AMI_v0.1.0_TZ.md",
