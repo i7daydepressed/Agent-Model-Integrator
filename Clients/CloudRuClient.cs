@@ -6,13 +6,18 @@ using Ami.Dto;
 namespace Ami.Clients;
 
 internal sealed class CloudRuClient : IDisposable {
-    private static readonly Uri Endpoint = new("https://foundation-models.api.cloud.ru/v1/chat/completions");
+    private static readonly Uri CloudEndpoint = new("https://foundation-models.api.cloud.ru/v1/chat/completions");
+    private readonly Uri endpoint;
     private readonly HttpClient client;
 
     public ConcurrencyLimiter Places { get; }
     public ChatAdapterOptions Options { get; }
 
-    public CloudRuClient(RouteSettings route, string key) {
+    public CloudRuClient(RouteSettings route, string key) : this(route, key, CloudEndpoint) {
+    }
+
+    internal CloudRuClient(RouteSettings route, string key, Uri endpoint) {
+        this.endpoint = endpoint;
         Options = new ChatAdapterOptions(route.Alias, route.ProviderModel, route.CacheConvention);
         Places = RequestLimits.Create(route.ParallelRequests, route.QueueLength);
         var transport = new SocketsHttpHandler {
@@ -33,7 +38,7 @@ internal sealed class CloudRuClient : IDisposable {
     }
 
     public async Task<HttpResponseMessage> SendAsync(byte[] payload, CancellationToken cancellation) {
-        using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint);
+        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
         request.Content = new ByteArrayContent(payload);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));

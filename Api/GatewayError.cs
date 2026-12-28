@@ -39,6 +39,9 @@ internal sealed record GatewayError(int Status, string Code, string Message) {
         };
     }
 
+    public static readonly GatewayError NotConfigured = new(
+        503, "provider_not_configured", "Нет подключённого провайдера. Запрос не отправлен.");
+
     public static readonly GatewayError Busy = new(429, "busy", "Очередь AMI заполнена. Повторите запрос позже.");
 
     public async Task SendAsync(HttpContext context) {

@@ -13,11 +13,15 @@ internal sealed class ResponseService : IDisposable {
     private readonly Dictionary<string, CloudRuClient> routes = new(StringComparer.Ordinal);
     private readonly ConcurrencyLimiter activeRequests;
 
-    public ResponseService(GatewaySettings settings, string key) {
+    public ResponseService(GatewaySettings settings, string key)
+        : this(settings, route => new CloudRuClient(route, key)) {
+    }
+
+    internal ResponseService(GatewaySettings settings, Func<RouteSettings, CloudRuClient> createClient) {
         activeRequests = RequestLimits.Create(settings.ActiveRequests);
 
         foreach (RouteSettings route in settings.Routes) {
-            var provider = new CloudRuClient(route, key);
+            CloudRuClient provider = createClient(route);
             routes.Add(route.Alias, provider);
         }
     }

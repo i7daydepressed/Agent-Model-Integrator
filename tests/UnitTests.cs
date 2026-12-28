@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using Ami.Api;
+using Ami.Clients;
 using Ami.Codex;
 using Ami.Configuration;
 using Ami.Controllers;
@@ -16,7 +17,14 @@ namespace Ami.Tests;
 internal static class UnitTests {
     private static int passed;
 
-    public static async Task<int> Main() {
+    public static async Task<int> Main(string[] args) {
+        if (args is ["service"]) {
+            return await RunLocalFixtureAsync();
+        }
+        if (args.Length != 0) {
+            return 2;
+        }
+
         CheckCatalog();
         CheckCompactionMode();
         CheckAddresses();
@@ -35,6 +43,26 @@ internal static class UnitTests {
         await CheckRepliesAsync();
         Console.WriteLine($"PASS: проверок .NET пройдено {passed}");
         return 0;
+    }
+
+    private static async Task<int> RunLocalFixtureAsync() {
+        string? directory = Environment.GetEnvironmentVariable("AMI_TEST_STATE");
+        if (directory is null || !Path.IsPathFullyQualified(directory)) {
+            return 2;
+        }
+
+        int port = GatewaySettings.NumberFromEnvironment("AMI_TEST_UPSTREAM", 0, 1024, 65535);
+        if (port == 0) {
+            return 2;
+        }
+        var endpoint = new Uri($"http://127.0.0.1:{port}/v1/chat/completions");
+        GatewaySettings settings = GatewaySettings.Load();
+        using var service = new ResponseService(settings, CreateLocalClient);
+        return await ManagedService.RunAsync(directory, settings, service);
+
+        CloudRuClient CreateLocalClient(RouteSettings route) {
+            return new CloudRuClient(route, "fixture-service", endpoint);
+        }
     }
 
     private static void Require(bool condition, string title) {

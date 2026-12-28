@@ -9,8 +9,8 @@ namespace Ami.Api;
 internal sealed class LocalRouter(
     LocalAddress address,
     ModelsController models,
-    ResponsesController responses,
-    SearchController searches) {
+    ResponsesController? responses,
+    SearchController? searches) {
     private readonly byte[] prefix = Encoding.ASCII.GetBytes(address.Prefix);
 
     public async Task HandleAsync(HttpContext context) {
@@ -37,7 +37,13 @@ internal sealed class LocalRouter(
                    (suffix == "/models" || suffix.StartsWith("/models?", StringComparison.Ordinal))) {
             await models.GetAsync(context);
         } else if (HttpMethods.IsPost(request.Method) && suffix == "/responses") {
+            if (responses is null) {
+                await GatewayError.NotConfigured.SendAsync(context);
+                return;
+            }
             await responses.PostAsync(context);
+        } else if (searches is null) {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
         } else if (HttpMethods.IsPost(request.Method) && suffix == "/alpha/search") {
             await searches.PostAsync(context, mcp: false);
         } else if (HttpMethods.IsPost(request.Method) && suffix == "/mcp") {

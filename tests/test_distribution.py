@@ -25,13 +25,15 @@ class DistributionTests(unittest.TestCase):
 
     def test_package_matches_runtime(self):
         self.assertEqual(len(FILES), len(set(FILES)))
-        project = ElementTree.parse(ROOT / "AgentModelIntegrator.csproj")
         compiled = set()
-        for item in project.findall(".//Compile"):
-            files = list(ROOT.glob(item.attrib["Include"]))
-            self.assertTrue(files, item.attrib["Include"])
-            compiled.update(source.relative_to(ROOT).as_posix() for source in files)
-        packaged = {path for path in FILES if path.endswith(".cs") and not path.startswith("tests/")}
+        for name in ("AgentModelIntegrator.csproj", "Desktop/Ami.Desktop.csproj", "tests/Ami.Tests.csproj"):
+            self.assertIn(name, FILES)
+            project = ROOT / name
+            for item in ElementTree.parse(project).findall(".//Compile"):
+                files = list(project.parent.glob(item.attrib["Include"]))
+                self.assertTrue(files, item.attrib["Include"])
+                compiled.update(source.relative_to(ROOT).as_posix() for source in files)
+        packaged = {path for path in FILES if path.endswith(".cs")}
         self.assertEqual(compiled, packaged)
         for name in (
             "gigabridge.py",
@@ -48,6 +50,9 @@ class DistributionTests(unittest.TestCase):
             "appsettings.json",
             "Dockerfile",
             "compose.yaml",
+            "tools/build_desktop.py",
+            "tests/check_desktop.py",
+            "tests/check_service.py",
             "tools/connect_codex.py",
             "tools/upgrade.py",
         ):

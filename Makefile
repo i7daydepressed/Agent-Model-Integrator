@@ -8,6 +8,7 @@ BUNDLED := /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/C
 APP_SERVER ?= $(if $(wildcard $(BUNDLED)),$(BUNDLED),$(CLI))
 AMI := docker compose exec -T bridge ami
 
+.PHONY: desktop-build test-desktop
 .PHONY: help init desktop cli up down restart rebuild status logs health config
 .PHONY: check-secrets check-settings migrate-settings upgrade-check upgrade rollback smoke smoke-tools smoke-search
 .PHONY: test test-unit test-dotnet test-compose test-codex test-upgrade test-ami-upgrade check package
@@ -15,6 +16,13 @@ AMI := docker compose exec -T bridge ami
 
 help: ## Показать команды
 	@awk 'BEGIN { FS = ":.*## " } /^##@ / { print "\n" substr($$0, 5) } /^[a-z][a-z-]*:.*## / { printf "  make %-16s %s\n", $$1, $$2 }' Makefile
+
+##@ Разработка v0.2.0 · macOS на Apple Silicon
+desktop-build: ## Собрать отдельное приложение без установки и без подключения модели
+	$(PYTHON) -B tools/build_desktop.py --output "$(DIST)/AMI.app"
+
+test-desktop: ## Проверить окно, службу и отмену на локальном имитаторе
+	$(PYTHON) -Bu tests/check_desktop.py
 
 ##@ Установка и подключение Codex
 init: ## Создать закрытый .env, сохранив существующий файл
