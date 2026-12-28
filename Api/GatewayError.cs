@@ -17,8 +17,9 @@ internal sealed record GatewayError(int Status, string Code, string Message) {
         };
     }
 
-    public static GatewayError Provider(int status) {
+    public static GatewayError Provider(int status, bool managed = false) {
         return status switch {
+            401 when managed => new(401, "provider_auth", "Проверьте ключ Cloud.ru в настройках подключения AMI."),
             401 => new(401, "provider_auth", "Проверьте ключ Cloud.ru и пересоздайте контейнер."),
             403 => new(403, "provider_access", "Проверьте доступ ключа Cloud.ru к модели."),
             400 or 422 => new(status, "provider_request", "Cloud.ru отклонил формат запроса. Проверьте историю и инструменты."),

@@ -15,7 +15,13 @@ internal sealed class ExaSearchClient : IDisposable {
     private static readonly Uri Endpoint = new("https://mcp.exa.ai/mcp");
     private readonly HttpClient client;
 
-    public ExaSearchClient() {
+    private readonly Uri endpoint;
+
+    public ExaSearchClient() : this(Endpoint) {
+    }
+
+    internal ExaSearchClient(Uri endpoint) {
+        this.endpoint = endpoint;
         // соединение с поиском не использует клиент Cloud.ru и его заголовок Authorization
         var transport = new SocketsHttpHandler {
             AllowAutoRedirect = false,
@@ -35,7 +41,7 @@ internal sealed class ExaSearchClient : IDisposable {
     public async Task<SearchSource?> SearchAsync(
         string query,
         int excerptLimit,
-        Func<bool> consumePermission,
+        Func<Func<Task<HttpResponseMessage>>, Task<HttpResponseMessage>?> dispatch,
         CancellationToken cancellation) {
         string? session = await InitializeAsync(cancellation);
         await NotifyAsync(session, cancellation);
@@ -55,13 +61,17 @@ internal sealed class ExaSearchClient : IDisposable {
         };
         using HttpRequestMessage request = CreateRequest(call, session);
         cancellation.ThrowIfCancellationRequested();
-        if (!consumePermission()) {
+        Task<HttpResponseMessage>? pending = dispatch(Send);
+        if (pending is null) {
             return null;
         }
-        using HttpResponseMessage response = await client.SendAsync(
-            request, HttpCompletionOption.ResponseHeadersRead, cancellation);
+        using HttpResponseMessage response = await pending;
         JsonObject result = await ReadResultAsync(response, 2, cancellation);
         return SearchSourceMapper.Parse(result, excerptLimit);
+
+        Task<HttpResponseMessage> Send() {
+            return client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation);
+        }
     }
 
     private async Task<string?> InitializeAsync(CancellationToken cancellation) {
@@ -103,9 +113,9 @@ internal sealed class ExaSearchClient : IDisposable {
         }
     }
 
-    private static HttpRequestMessage CreateRequest(object body, string? session, bool initialize = false) {
+    private HttpRequestMessage CreateRequest(object body, string? session, bool initialize = false) {
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(body, ChatJson.Options);
-        var request = new HttpRequestMessage(HttpMethod.Post, Endpoint);
+        var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
         if (!initialize) {

@@ -21,7 +21,7 @@ help: ## Показать команды
 desktop-build: ## Собрать отдельное приложение без установки и без подключения модели
 	$(PYTHON) -B tools/build_desktop.py --output "$(DIST)/AMI.app"
 
-test-desktop: ## Проверить окно, службу и отмену на локальном имитаторе
+test-desktop: ## Проверить окно, службу, профили, ключи и права на изолированном стенде
 	$(PYTHON) -Bu tests/check_desktop.py
 
 ##@ Установка и подключение Codex

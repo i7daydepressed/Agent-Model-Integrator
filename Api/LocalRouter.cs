@@ -10,7 +10,8 @@ internal sealed class LocalRouter(
     LocalAddress address,
     ModelsController models,
     ResponsesController? responses,
-    SearchController? searches) {
+    SearchController? searches,
+    bool nativeEnabled = true) {
     private readonly byte[] prefix = Encoding.ASCII.GetBytes(address.Prefix);
 
     public async Task HandleAsync(HttpContext context) {
@@ -44,7 +45,7 @@ internal sealed class LocalRouter(
             await responses.PostAsync(context);
         } else if (searches is null) {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
-        } else if (HttpMethods.IsPost(request.Method) && suffix == "/alpha/search") {
+        } else if (nativeEnabled && HttpMethods.IsPost(request.Method) && suffix == "/alpha/search") {
             await searches.PostAsync(context, mcp: false);
         } else if (HttpMethods.IsPost(request.Method) && suffix == "/mcp") {
             await searches.PostAsync(context, mcp: true);

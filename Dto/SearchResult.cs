@@ -8,6 +8,8 @@ internal sealed record SearchResult(string Text, SearchSource? Source = null) {
 
     public static readonly SearchResult Denied = new(
         "AMI. Для этой строки и способа нет разового разрешения. Поиск не выполнен." + NoSource);
+    public static readonly SearchResult Unverified = new(
+        "AMI. Не удалось подтвердить вызов поиска и разрешение для выбранной модели. Запрос в Exa не отправлен." + NoSource);
     public static readonly SearchResult Invalid = new(
         "AMI. Поддерживается один публичный поисковый запрос без дополнительных команд и фильтров." + NoSource);
     public static readonly SearchResult Unavailable = new(

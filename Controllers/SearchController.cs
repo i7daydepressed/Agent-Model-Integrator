@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using System.Threading.RateLimiting;
 using Ami.Api;
 using Ami.Configuration;
+using Ami.Codex;
 using Ami.Dto;
 using Ami.Exceptions;
 using Ami.Mappers;
@@ -12,12 +13,16 @@ using Ami.Services;
 namespace Ami.Controllers;
 
 internal sealed class SearchController : IDisposable {
-    private readonly WebSearchService service = new();
+    private readonly WebSearchService service;
     private readonly ConcurrencyLimiter handlers = RequestLimits.Create(2);
     private readonly HashSet<string> models;
     private readonly CancellationToken stopping;
 
-    public SearchController(GatewaySettings settings, CancellationToken stopping) {
+    public SearchController(
+        GatewaySettings settings,
+        CancellationToken stopping,
+        WebSearchService? service = null) {
+        this.service = service ?? new WebSearchService();
         this.stopping = stopping;
         models = settings.Routes.Select(route => route.Alias).ToHashSet(StringComparer.Ordinal);
     }
@@ -49,7 +54,7 @@ internal sealed class SearchController : IDisposable {
         JsonObject body = await RequestBody.ReadAsync(request, deadline.Token);
         object? reply;
         if (mcp) {
-            reply = await McpSearchMapper.HandleAsync(body, service, deadline.Token);
+            reply = await McpSearchMapper.HandleAsync(body, service, deadline.Token, CodexTurnReader.Channel(request.Headers));
             if (reply is null) {
                 context.Response.StatusCode = StatusCodes.Status202Accepted;
                 return;

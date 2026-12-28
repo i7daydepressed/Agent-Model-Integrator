@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Text.Json;
 using Ami.Clients;
 using Ami.Dto;
@@ -7,13 +8,24 @@ namespace Ami.Services;
 
 internal sealed class WebSearchService : IDisposable {
     private readonly SearchPermissionStore permissions = new();
-    private readonly ExaSearchClient client = new();
+    private readonly ExaSearchClient client;
+    private readonly SearchBindings? bindings;
+
+    public WebSearchService(SearchBindings? bindings = null, ExaSearchClient? client = null) {
+        this.bindings = bindings;
+        this.client = client ?? new ExaSearchClient();
+    }
+
+    public bool Managed => bindings is not null;
+    public bool CanList(string? channel) => bindings is null || bindings.IsBound(channel);
 
     public async Task<SearchResult> SearchAsync(
         string mode,
         string query,
         int excerptLimit,
-        CancellationToken cancellation) {
+        CancellationToken cancellation,
+        JsonObject? metadata = null,
+        string? channel = null) {
         if (!SearchPermissionStore.IsValidQuery(query)) {
             return SearchResult.Invalid;
         }
@@ -21,29 +33,25 @@ internal sealed class WebSearchService : IDisposable {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
         try {
-            SearchPermission? permission = permissions.Claim(mode, query);
-            if (permission is null) {
-                return SearchResult.Denied;
-            }
-
-            // один допуск обслуживает один запрос, включая ошибки подключения и отказ по квоте
-            bool consumed = false;
-            bool ConfirmBeforeSending() {
-                consumed = permissions.Consume(permission);
-                return consumed;
-            }
-
             SearchSource? source;
-            try {
-                source = await client.SearchAsync(query, excerptLimit, ConfirmBeforeSending, deadline.Token);
-            } finally {
-                // если до отправки дело не дошло, закрываем только свое старое разрешение
-                if (!consumed) {
-                    permissions.Discard(permission);
+            if (bindings is null) {
+                source = await SearchOnceAsync(mode, query, excerptLimit, deadline.Token);
+                if (source is null) {
+                    return SearchResult.Denied;
                 }
-            }
-            if (source is null) {
-                return SearchResult.Denied;
+            } else {
+                ExpectedSearch? call = mode == "mcp" ? bindings.Claim(channel, metadata, query) : null;
+                if (call is null) {
+                    return SearchResult.Unverified;
+                }
+                source = await client.SearchAsync(query, excerptLimit, Dispatch, deadline.Token);
+                if (source is null) {
+                    return SearchResult.Unverified;
+                }
+
+                Task<HttpResponseMessage>? Dispatch(Func<Task<HttpResponseMessage>> send) {
+                    return bindings.Dispatch(call, send, deadline.Token);
+                }
             }
 
             string excerpt = JsonSerializer.Serialize(source.Excerpt, ChatJson.Options);
@@ -56,6 +64,32 @@ internal sealed class WebSearchService : IDisposable {
             error is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException
             or ArgumentException or FormatException or JsonException or InvalidOperationException or OverflowException) {
             return SearchResult.Unavailable;
+        }
+    }
+
+    private async Task<SearchSource?> SearchOnceAsync(
+        string mode,
+        string query,
+        int excerptLimit,
+        CancellationToken cancellation) {
+        SearchPermission? permission = permissions.Claim(mode, query);
+        if (permission is null) {
+            return null;
+        }
+
+        // прежний разовый допуск контейнера расходуется непосредственно перед отправкой
+        bool consumed = false;
+        try {
+            return await client.SearchAsync(query, excerptLimit, Dispatch, cancellation);
+        } finally {
+            if (!consumed) {
+                permissions.Discard(permission);
+            }
+        }
+
+        Task<HttpResponseMessage>? Dispatch(Func<Task<HttpResponseMessage>> send) {
+            consumed = permissions.Consume(permission);
+            return consumed ? send() : null;
         }
     }
 

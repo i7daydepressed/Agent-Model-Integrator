@@ -18,6 +18,14 @@ internal static class UnitTests {
     private static int passed;
 
     public static async Task<int> Main(string[] args) {
+        if (args is ["vault-test"]) {
+            ProviderVaultTests.RunIsolated();
+            Console.WriteLine("PASS: изолированная связка ключей");
+            return 0;
+        }
+        if (args is ["connections"]) {
+            return await ConnectionFixture.RunAsync();
+        }
         if (args is ["service"]) {
             return await RunLocalFixtureAsync();
         }
@@ -33,6 +41,8 @@ internal static class UnitTests {
         await CheckStreamCancellationAsync();
         await CheckFailedWritesAsync();
         CheckCredentials();
+        ProviderVaultTests.Run();
+        ConnectionTests.Run();
         CheckUsage();
         CheckRequestMapping();
         CheckExternalMessages();

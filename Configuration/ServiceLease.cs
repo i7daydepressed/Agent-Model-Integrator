@@ -57,6 +57,11 @@ internal sealed class ServiceLease : IDisposable {
                 RequirePrivate(route, PrivateFileMode, allowReadOnly: true);
             }
 
+            using SafeFileHandle connections = OpenAt(lease.folder, "connections.json", OpenFlags);
+            if (!connections.IsInvalid || Marshal.GetLastPInvokeError() != NotFound) {
+                RequirePrivate(connections, PrivateFileMode);
+            }
+
             lease.lockFile = OpenAt(lease.folder, "lock", OpenFlags);
             if (lease.lockFile.IsInvalid && Marshal.GetLastPInvokeError() == NotFound) {
                 lease.lockFile.Dispose();

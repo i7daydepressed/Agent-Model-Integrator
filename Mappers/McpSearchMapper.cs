@@ -9,10 +9,14 @@ internal static class McpSearchMapper {
 
     // https://modelcontextprotocol.io/specification/2025-06-18/server/tools
     // Codex подбирает функцию по словам из описания, в том числе по английским запросам модели
-    private static readonly object Definition = new {
+    private static readonly object Definition = Describe("Нужна заранее разрешенная строка. " +
+        "Передай ее точно, без перевода, дополнений и личных данных. ");
+    private static readonly object ManagedDefinition = Describe("Нужно разрешение для этой модели и подтверждение вызова. " +
+        "Не включай личные данные. ");
+
+    private static object Describe(string permission) => new {
         name = "web_search",
-        description = "Найти одну публичную страницу через Exa. Нужна заранее разрешенная строка. " +
-            "Передай ее точно, без перевода, дополнений и личных данных. " +
+        description = "Найти одну публичную страницу через Exa. " + permission +
             "Web search for public pages and docs. Returns a source URL and an excerpt.",
         inputSchema = new {
             type = "object",
@@ -25,7 +29,8 @@ internal static class McpSearchMapper {
     public static async Task<object?> HandleAsync(
         JsonObject request,
         WebSearchService search,
-        CancellationToken cancellation) {
+        CancellationToken cancellation,
+        string? channel = null) {
         if (Text(request["jsonrpc"]) != "2.0" || Text(request["method"]) is not string method) {
             return Error(null, -32600, "Некорректный запрос MCP.");
         }
@@ -49,12 +54,14 @@ internal static class McpSearchMapper {
             case "ping":
                 return Success(id, new { });
             case "tools/list":
-                return Success(id, new { tools = new[] { Definition } });
+                object definition = search.Managed ? ManagedDefinition : Definition;
+                object[] tools = search.CanList(channel) ? [definition] : [];
+                return Success(id, new { tools });
             case "tools/call":
                 if (parameters is null || Text(parameters["name"]) != "web_search") {
                     return Error(id, -32602, "Неизвестный инструмент.");
                 }
-                SearchResult result = await CallAsync(parameters, search, cancellation);
+                SearchResult result = await CallAsync(parameters, search, cancellation, channel);
                 var content = new { type = "text", text = result.Text };
                 return Success(id, new { isError = result.Source is null, content = new[] { content } });
             default:
@@ -65,14 +72,16 @@ internal static class McpSearchMapper {
     private static async Task<SearchResult> CallAsync(
         JsonObject parameters,
         WebSearchService search,
-        CancellationToken cancellation) {
+        CancellationToken cancellation,
+        string? channel) {
         // в _meta могут присутствовать идентификаторы окна, сеанса и сообщения
         if (parameters.Any(field => field.Key is not ("name" or "arguments" or "_meta")) ||
             parameters["arguments"] is not JsonObject { Count: 1 } arguments ||
             Text(arguments["query"]) is not string query) {
             return SearchResult.Invalid;
         }
-        return await search.SearchAsync("mcp", query, SearchSourceMapper.MaxExcerptLength, cancellation);
+        return await search.SearchAsync("mcp", query, SearchSourceMapper.MaxExcerptLength, cancellation,
+            parameters["_meta"] as JsonObject, channel);
     }
 
     private static bool IsValidId(JsonValue id) {

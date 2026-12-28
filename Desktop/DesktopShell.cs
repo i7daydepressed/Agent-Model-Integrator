@@ -23,7 +23,7 @@ internal sealed class DesktopShell {
 
         string iconPath = Path.Combine(DesktopPaths.ResourcesDirectory, "AMI.png");
         var icon = new WindowIcon(iconPath);
-        window = new StatusWindow(icon, Refresh, RequestExit);
+        window = new StatusWindow(icon, Refresh, RequestExit, () => service.Status);
         openItem = new NativeMenuItem("Открыть AMI") { Command = new MenuCommand(OpenWindow) };
         quitItem = new NativeMenuItem("Выйти из AMI") { Command = new MenuCommand(RequestExit) };
         var menu = new NativeMenu();

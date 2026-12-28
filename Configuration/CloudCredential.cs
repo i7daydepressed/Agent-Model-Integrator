@@ -36,7 +36,7 @@ internal static class CloudCredential {
                 if (key.Length > 1 && key[0] is '\'' or '"' && key[^1] == key[0]) {
                     key = key[1..^1];
                 }
-                if (key.Length is < 1 or > 8192 || !key.All(IsBearerCharacter)) {
+                if (!IsValid(key)) {
                     throw new InvalidDataException();
                 }
             } else if (name is not ("AMI_PORT" or "AMI_COMPACTION_MODE" or "AMI_AUTO_COMPACT_TOKEN_LIMIT" or
@@ -47,6 +47,10 @@ internal static class CloudCredential {
         }
 
         return key ?? throw new InvalidDataException();
+    }
+
+    internal static bool IsValid(string key) {
+        return key.Length is >= 1 and <= 8192 && key.All(IsBearerCharacter);
     }
 
     private static bool IsBearerCharacter(char value) {

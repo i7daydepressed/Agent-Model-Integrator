@@ -42,3 +42,8 @@ tests/*
 !tests/SingleByteStream.cs
 !tests/StartedResponseFeature.cs
 !tests/UnitTests.cs
+!tests/ConnectionFixture.cs
+!tests/MemoryVault.cs
+!tests/ConnectionTests.cs
+!tests/SearchClock.cs
+!tests/ProviderVaultTests.cs

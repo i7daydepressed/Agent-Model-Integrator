@@ -6,18 +6,20 @@ using Ami.Streaming;
 namespace Ami.Mappers;
 
 internal static class ChatResponseMapper {
-    public static async Task WriteResponseAsync(
+    public static async Task<bool> WriteResponseAsync(
         Stream upstreamSse,
         HttpResponse downstream,
         PreparedChatRequest request,
         CancellationToken deadline,
-        CancellationToken interrupted) {
+        CancellationToken interrupted,
+        Action<System.Text.Json.Nodes.JsonObject>? onCall = null) {
         var reply = new ClientReply(downstream, request);
-        var parser = new ChatStream(request, reply);
+        var parser = new ChatStream(request, reply, onCall);
         try {
             deadline.ThrowIfCancellationRequested();
             await reply.BeginAsync(deadline);
             await parser.ReadAsync(upstreamSse, deadline);
+            return true;
         } catch (Exception) when (interrupted.IsCancellationRequested) {
             downstream.HttpContext.Abort();
         } catch (ReplyWriteException) {
@@ -46,5 +48,6 @@ internal static class ChatResponseMapper {
                 downstream.HttpContext.Abort();
             }
         }
+        return false;
     }
 }

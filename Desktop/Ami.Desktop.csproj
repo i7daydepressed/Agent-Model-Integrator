@@ -10,6 +10,11 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="*.cs" />
+    <Compile Include="Profiles/*.cs" />
+    <Compile Include="../Configuration/LocalAddress.cs" Link="Configuration/LocalAddress.cs" />
+    <Compile Include="../Configuration/ServiceLocation.cs" Link="Configuration/ServiceLocation.cs" />
+    <InternalsVisibleTo Include="Ami.ProfileTests" />
+    <PackageReference Include="Tomlyn" Version="0.20.0" />
     <PackageReference Include="Avalonia.Desktop" Version="12.1.2" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.2" />
   </ItemGroup>

@@ -1,0 +1,85 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Ami.Dto;
+
+namespace Ami.Configuration;
+
+// вызывается под блокировкой владельца каталога службы
+internal sealed class ConnectionSettingsStore(string directory) {
+    private const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+    private const int Limit = 256 * 1024;
+    private readonly string file = Path.Combine(directory, "connections.json");
+    private static readonly JsonSerializerOptions Options = new() {
+        AllowDuplicateProperties = false,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
+
+    public Dictionary<string, ProviderBinding> Load() {
+        if (!Exists()) {
+            return new(StringComparer.Ordinal);
+        }
+        byte[] data = File.ReadAllBytes(file);
+        var bindings = JsonSerializer.Deserialize<Dictionary<string, ProviderBinding>>(data, Options);
+        if (bindings is null) {
+            throw new InvalidDataException();
+        }
+        foreach ((string id, ProviderBinding binding) in bindings) {
+            if (id is not ("cloudru" or "sber") || binding is null || binding.Revision == Guid.Empty ||
+                binding.Grants is null || binding.Grants.Any(InvalidGrant) ||
+                binding.Grants.DistinctBy(grant => (grant.ModelId, grant.Action, grant.Recipient)).Count() != binding.Grants.Length) {
+                throw new InvalidDataException();
+            }
+        }
+        return bindings;
+    }
+
+    private static bool InvalidGrant(ActionGrant grant) {
+        return grant is null || string.IsNullOrEmpty(grant.ModelId) || grant.Action != "web_search" ||
+            grant.Recipient != "exa" || grant.Id == Guid.Empty;
+    }
+
+    private bool Exists() {
+        FileInfo info = new(file);
+        if (info.LinkTarget is not null || Directory.Exists(file)) {
+            throw new InvalidDataException();
+        }
+        if (!info.Exists) {
+            return false;
+        }
+        if (OperatingSystem.IsWindows() || info.Length is < 2 or > Limit || info.UnixFileMode != Private) {
+            throw new InvalidDataException();
+        }
+        return true;
+    }
+
+    public void Save(Dictionary<string, ProviderBinding> bindings) {
+        if (OperatingSystem.IsWindows()) {
+            throw new PlatformNotSupportedException();
+        }
+        bool replace = Exists();
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(bindings);
+        if (bytes.Length > Limit) {
+            throw new InvalidDataException();
+        }
+        string temp = file + "." + Path.GetRandomFileName();
+        var options = new FileStreamOptions {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            UnixCreateMode = Private
+        };
+        bool created = false;
+        try {
+            using (var output = new FileStream(temp, options)) {
+                created = true;
+                output.Write(bytes);
+                output.Flush(flushToDisk: true);
+            }
+            File.Move(temp, file, overwrite: replace);
+            created = false;
+        } finally {
+            if (created) {
+                File.Delete(temp);
+            }
+        }
+    }
+}

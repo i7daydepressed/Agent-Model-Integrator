@@ -7,7 +7,10 @@ using Ami.Services;
 
 namespace Ami.Streaming;
 
-internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply) {
+internal sealed class ChatStream(
+    PreparedChatRequest request,
+    ClientReply reply,
+    Action<JsonObject>? onCall = null) {
     private const int MaximumOutputBytes = 1024 * 1024;
     private const int MaximumCalls = 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -193,6 +196,8 @@ internal sealed class ChatStream(PreparedChatRequest request, ClientReply reply)
             outputCalls.Add(BuildItem(call, cancellation));
         }
         for (int index = 0; index < outputCalls.Count; index++) {
+            cancellation.ThrowIfCancellationRequested();
+            onCall?.Invoke(outputCalls[index]);
             await SendCallAsync(index, outputCalls[index], cancellation);
         }
         await reply.CompleteAsync("completed", outputCalls, usage, cancellation);

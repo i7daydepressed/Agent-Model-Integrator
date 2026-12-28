@@ -22,13 +22,16 @@ internal sealed class StatusWindow : Window {
     private readonly Button refresh = new() { Content = "Проверить состояние", Padding = new Thickness(14, 8) };
     private readonly Button exit = new() { Content = "Выйти из AMI", Padding = new Thickness(14, 8) };
 
+    private readonly ProfilePanel profiles;
+
     public bool AllowClose { get; set; }
 
-    public StatusWindow(WindowIcon icon, Action check, Action quit) {
+    public StatusWindow(WindowIcon icon, Action check, Action quit, Func<ServiceStatus> current) {
+        profiles = new ProfilePanel(current);
         Title = "Agent Model Integrator";
         Icon = icon;
-        Width = 450;
-        Height = 260;
+        Width = 510;
+        SizeToContent = SizeToContent.Height;
         CanResize = false;
         Background = Brush.Parse("#F1F4F8");
         refresh.Click += (_, _) => check();
@@ -36,6 +39,7 @@ internal sealed class StatusWindow : Window {
         Closing += (_, args) => {
             if (!AllowClose) {
                 args.Cancel = true;
+                profiles.Reset();
                 Hide();
             }
         };
@@ -50,6 +54,12 @@ internal sealed class StatusWindow : Window {
                     CornerRadius = new CornerRadius(10),
                     Padding = new Thickness(14),
                     Child = new StackPanel { Spacing = 7, Children = { status, detail } }
+                },
+                new Border {
+                    Background = Brushes.White,
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(14),
+                    Child = profiles
                 },
                 new StackPanel {
                     Orientation = Orientation.Horizontal,
@@ -89,6 +99,7 @@ internal sealed class StatusWindow : Window {
             _ => "Проверьте состояние перед новым запуском."
         };
 
+        profiles.Update(current.State == ServiceState.Ready);
         refresh.IsEnabled = current.State is not (ServiceState.Stopping or ServiceState.StopTimeout);
         refresh.Content = hasSession ? "Проверить состояние" : "Повторить запуск";
         exit.IsEnabled = current.State != ServiceState.Stopping;
@@ -103,6 +114,10 @@ internal sealed class StatusWindow : Window {
         string message = $"Версия службы {version}.";
         if (current.Configured == false) {
             message += " Модель пока не подключена.";
+        } else if (current.Verified) {
+            message += " Получен ответ GigaChat 4 708B через Cloud.ru.";
+        } else {
+            message += " Подключение настроено. Ответ модели пока не подтверждён.";
         }
         return message;
     }

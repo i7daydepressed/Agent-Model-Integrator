@@ -1,6 +1,6 @@
 namespace Ami.Desktop;
 
-internal sealed record ServiceStatus(ServiceState State, string? Version = null, bool? Configured = null) {
+internal sealed record ServiceStatus(ServiceState State, string? Version = null, bool? Configured = null, bool Verified = false) {
     public string CheckName => State switch {
         ServiceState.Stopped => "service_stopped",
         ServiceState.Starting => "service_starting",

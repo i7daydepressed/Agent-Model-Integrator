@@ -18,18 +18,25 @@ internal sealed class GatewayServer : IAsyncDisposable {
         GatewaySettings settings,
         byte[] catalog,
         ResponseService? service,
-        bool localOnly) {
+        bool localOnly,
+        ManagedConnection? connection = null,
+        WebSearchService? search = null) {
         WebApplicationBuilder builder = localOnly ? LocalBuilder() : WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => ConfigureServer(options, port, localOnly));
         app = builder.Build();
         CancellationToken stopping = app.Lifetime.ApplicationStopping;
-        models = new ModelsController(catalog);
+        if (connection is null) {
+            models = new ModelsController(catalog);
+        } else {
+            byte[] empty = Ami.Codex.ModelCatalog.Build([], null);
+            models = new ModelsController(() => connection.Configured ? catalog : empty);
+        }
         if (service is not null) {
             responses = new ResponsesController(service, settings, stopping);
         }
-        if (!localOnly) {
-            searches = new SearchController(settings, stopping);
+        if (!localOnly || search is not null) {
+            searches = new SearchController(settings, stopping, search);
         }
         app.UseMiddleware<GlobalExceptionHandler>(stopping);
         app.Run(HandleAsync);
@@ -49,7 +56,7 @@ internal sealed class GatewayServer : IAsyncDisposable {
         try {
             // на занятом порту адрес не создаем и чужую службу не опрашиваем
             LocalAddress address = LocalAddress.Load(port, allowCreation: true, file: routeFile);
-            router = new LocalRouter(address, models, responses, searches);
+            router = new LocalRouter(address, models, responses, searches, nativeEnabled: false);
         } catch {
             await StopAsync();
             throw;

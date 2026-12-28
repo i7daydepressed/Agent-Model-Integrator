@@ -8,13 +8,10 @@ namespace Ami.Services;
 internal static class ManagedService {
     public static Task<int> RunAsync() {
         try {
-            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            if (!Path.IsPathFullyQualified(home)) {
-                return Task.FromResult(ServiceChannel.Fail("state_error"));
-            }
-            string directory = Path.Combine(home, "Library", "Application Support", "Agent Model Integrator");
+            string directory = ServiceLocation.DirectoryPath;
             GatewaySettings settings = GatewaySettings.Load();
-            return RunAsync(directory, settings, service: null);
+            return RunAsync(directory, settings, service: null,
+                () => new ManagedConnection(directory, new MacProviderVault(), settings));
         } catch (Exception) {
             return Task.FromResult(ServiceChannel.Fail("failed"));
         }
@@ -23,7 +20,9 @@ internal static class ManagedService {
     internal static async Task<int> RunAsync(
         string directory,
         GatewaySettings settings,
-        ResponseService? service) {
+        ResponseService? service,
+        Func<ManagedConnection>? connect = null,
+        Func<string, bool>? command = null) {
         if (!OperatingSystem.IsMacOS() || Environment.IsPrivilegedProcess ||
             !Console.IsInputRedirected || !Console.IsOutputRedirected) {
             return ServiceChannel.Fail("unsupported");
@@ -33,9 +32,8 @@ internal static class ManagedService {
         try {
             int port = GatewaySettings.Port;
             int? compactAt = GatewaySettings.ReadCompactionLimit();
-            RouteSettings[] routes = service is null ? [] : settings.Routes;
-            byte[] catalog = ModelCatalog.Build(routes, compactAt);
-            var channel = new ServiceChannel(service is not null);
+            byte[] catalog = ModelCatalog.Build(settings.Routes, compactAt);
+            ServiceChannel channel;
             failure = "state_error";
             using (ServiceLease? lease = ServiceLease.TryAcquire(directory)) {
                 if (lease is null) {
@@ -43,7 +41,16 @@ internal static class ManagedService {
                 }
 
                 string routeFile = Path.Combine(directory, "route");
-                await using var server = new GatewayServer(port, settings, catalog, service, localOnly: true);
+                ManagedConnection? connection = connect?.Invoke();
+                using ResponseService? managed = connection?.CreateResponseService(settings);
+                WebSearchService? search = connection?.CreateSearchService();
+                var firstModel = new Ami.Dto.ModelIdentity(ManagedConnection.Cloud, settings.Routes[0].ProviderModel);
+                channel = new ServiceChannel(
+                    () => connection?.Configured ?? service is not null,
+                    () => connection?.Registry.AccessVerified(firstModel) == true,
+                    command);
+                await using var server = new GatewayServer(port, settings, catalog, managed ?? service,
+                    localOnly: true, connection, search);
                 await server.StartLocalAsync(port, routeFile);
                 failure = "failed";
                 try {

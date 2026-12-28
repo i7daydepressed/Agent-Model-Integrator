@@ -106,7 +106,7 @@ internal sealed class ServiceClient : IDisposable {
 
         using var timeout = new CancellationTokenSource(StatusDelay);
         try {
-            await SendAsync(run, "status", timeout.Token).ConfigureAwait(false);
+            await SendAsync(run, "access", timeout.Token).ConfigureAwait(false);
             await reply.WaitAsync(timeout.Token).ConfigureAwait(false);
         } catch (OperationCanceledException) {
             ConnectionUnavailable(run);
@@ -335,7 +335,9 @@ internal sealed class ServiceClient : IDisposable {
         run.ReadySeen = true;
         run.Refusal = null;
         if (!run.StopRequested) {
-            SetStatusLocked(new(ServiceState.Ready, version, configured));
+            bool verified = configured && root.TryGetProperty("verified", out JsonElement access) &&
+                access.ValueKind == JsonValueKind.True;
+            SetStatusLocked(new(ServiceState.Ready, version, configured, verified));
         }
     }
 

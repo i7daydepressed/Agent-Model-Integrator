@@ -14,5 +14,10 @@
     <Compile Include="SingleByteStream.cs" />
     <Compile Include="StartedResponseFeature.cs" />
     <Compile Include="UnitTests.cs" />
+    <Compile Include="ConnectionFixture.cs" />
+    <Compile Include="MemoryVault.cs" />
+    <Compile Include="ConnectionTests.cs" />
+    <Compile Include="SearchClock.cs" />
+    <Compile Include="ProviderVaultTests.cs" />
   </ItemGroup>
 </Project>

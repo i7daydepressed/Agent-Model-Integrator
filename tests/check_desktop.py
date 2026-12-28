@@ -94,6 +94,10 @@ def native(binary, home):
             require(json.load(response) == dict(models=[], object="list", data=[]), "В каталоге есть модели")
         with request(port, path + "/responses", 503, {"input": "17+26"}) as response:
             require(json.load(response)["error"]["code"] == "provider_not_configured", "Ошибка без ключей")
+        listing = dict(jsonrpc="2.0", method="tools/list", id=1)
+        with request(port, path + "/mcp", data=listing, headers={"X-AMI-Channel": "fixture-mcp-a"}) as response:
+            require(json.load(response)["result"]["tools"] == [], "Тестовый канал доступен рабочей службе")
+        require(not (home / ".codex").exists(), "Профиль создан без подтверждения")
         reopen(app)
         require(pid == process_id(app), "Повторное открытие окна сменило службу")
         with request(port, path + "/health") as response:
@@ -163,6 +167,21 @@ done
     print("PASS  Отказ первой остановки и явный повтор выхода")
 
 
+def check_profiles(root):
+    runner = root / "profiles/Ami.ProfileTests.dll"
+    subprocess.run(["dotnet", "publish", "tests/Profiles/Ami.ProfileTests.csproj", "-c", "Release",
+                    "--nologo", "-o", runner.parent], cwd=ROOT, check=True)
+    subprocess.run(["dotnet", runner], cwd=ROOT, check=True)
+    panel = Path(tempfile.mkdtemp(prefix="ami-panel-", dir=root))
+    client = panel / ".local/bin/codex"
+    client.parent.mkdir(parents=True)
+    client.touch(mode=0o700)
+    isolated = dict(HOME=str(panel), CFFIXED_USER_HOME=str(panel), TMPDIR=str(panel) + "/",
+                    CODEX_HOME=str(panel / ".codex"), AMI_PORT="4080", PATH=os.defpath,
+                    DOTNET_CLI_HOME=str(panel), DOTNET_NOLOGO="1")
+    subprocess.run([shutil.which("dotnet"), runner, "panel"], cwd=panel, env=isolated, timeout=25, check=True)
+
+
 def main():
     if sys.platform != "darwin" or os.getuid() == 0:
         raise SystemExit("Нужен сеанс обычного пользователя macOS.")
@@ -171,7 +190,16 @@ def main():
         dll = root / "test/Ami.Tests.dll"
         subprocess.run(["dotnet", "publish", "tests/Ami.Tests.csproj", "-c", "Release", "--nologo",
                         "-o", dll.parent], cwd=ROOT, check=True)
+        check_profiles(root)
+        vault = root / "vault"
+        vault.mkdir(mode=0o700)
+        isolated = dict(HOME=str(vault), CFFIXED_USER_HOME=str(vault), TMPDIR=str(vault) + "/",
+                        PATH=os.defpath, DOTNET_CLI_HOME=str(vault), DOTNET_NOLOGO="1")
+        subprocess.run([shutil.which("dotnet"), dll, "vault-test"], cwd=vault,
+                       env=isolated, timeout=40, check=True)
         service.check(dll)
+        subprocess.run([sys.executable, "-B", ROOT / "tests/check_connections.py", dll], cwd=ROOT,
+                       timeout=100, check=True)
         binary = build(root / "AMI.app")
         home = root / "home"
         home.mkdir(mode=0o700)

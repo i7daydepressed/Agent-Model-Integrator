@@ -44,7 +44,7 @@ internal sealed class GatewaySettings {
         }
     }
 
-    public static int Port => NumberFromEnvironment("AMI_PORT", 4080, 1024, 65535);
+    public static int Port => ServiceLocation.Port;
 
     public static int? ReadCompactionLimit() {
         string? mode = Environment.GetEnvironmentVariable("AMI_COMPACTION_MODE");

@@ -16,8 +16,8 @@ internal sealed class CloudRuClient : IDisposable {
     public CloudRuClient(RouteSettings route, string key) : this(route, key, CloudEndpoint) {
     }
 
-    internal CloudRuClient(RouteSettings route, string key, Uri endpoint) {
-        this.endpoint = endpoint;
+    internal CloudRuClient(RouteSettings route, string? key, Uri? endpoint) {
+        this.endpoint = endpoint ?? CloudEndpoint;
         Options = new ChatAdapterOptions(route.Alias, route.ProviderModel, route.CacheConvention);
         Places = RequestLimits.Create(route.ParallelRequests, route.QueueLength);
         var transport = new SocketsHttpHandler {
@@ -34,11 +34,16 @@ internal sealed class CloudRuClient : IDisposable {
         };
         client = new HttpClient(transport);
         client.Timeout = Timeout.InfiniteTimeSpan;
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        if (key is not null) {
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        }
     }
 
-    public async Task<HttpResponseMessage> SendAsync(byte[] payload, CancellationToken cancellation) {
+    public async Task<HttpResponseMessage> SendAsync(byte[] payload, CancellationToken cancellation, string? key = null) {
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
+        if (key is not null) {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        }
         request.Content = new ByteArrayContent(payload);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
