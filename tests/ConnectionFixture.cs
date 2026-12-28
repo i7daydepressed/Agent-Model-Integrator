@@ -1,3 +1,4 @@
+using Ami.Clients;
 using Ami.Configuration;
 using Ami.Dto;
 using Ami.Services;
@@ -15,7 +16,7 @@ internal static class ConnectionFixture {
         if (model == 0 || search == 0) {
             return Task.FromResult(2);
         }
-        var endpoint = new Uri($"http://127.0.0.1:{model}/v1/chat/completions");
+        var endpoint = new Uri($"http://127.0.0.1:{model}/v1/");
         var recipient = new Uri($"http://127.0.0.1:{search}/mcp");
         GatewaySettings defaults = GatewaySettings.Load();
         RouteSettings first = defaults.Routes[0];
@@ -35,8 +36,8 @@ internal static class ConnectionFixture {
         };
         settings.Validate();
         const string cloud = ManagedConnection.Cloud;
-        ConnectionRegistry? registry = null;
-        return ManagedService.RunAsync(directory, settings, null, Connect, Handle);
+        ManagedConnection? connection = null;
+        return ManagedService.RunAsync(directory, settings, null, Connect, Handle, loadCatalog: true);
 
         ManagedConnection Connect() {
             var vault = new MemoryVault();
@@ -45,20 +46,24 @@ internal static class ConnectionFixture {
                 // при перезапуске воспроизводим запись учебного хранилища в памяти
                 vault.Write(cloud, saved.Revision.ToString("N") + ".fixture-service");
             }
-            var connection = new ManagedConnection(directory, vault, settings, endpoint, recipient);
-            registry = connection.Registry;
+            var transport = new ChatCompletionsProvider(cloud, "Cloud.ru", endpoint, 3, 3);
+            ProviderModel[] models = settings.Routes.Select(route => new ProviderModel(
+                route.ProviderModel, route.DisplayName, ["none"], 1000000, route.CacheConvention, true)).ToArray();
+            var provider = new FixtureProvider(transport, (_, _) => Task.FromResult<IReadOnlyList<ProviderModel>>(models));
+            connection = new ManagedConnection(directory, vault, settings, [provider], recipient);
             if (!existing.ContainsKey(cloud)) {
-                registry.ReplaceKey(cloud, "fixture-service");
+                connection.Registry.ReplaceKey(cloud, "fixture-service");
             }
             connection.Searches.BindClient("fixture-response-a", "fixture-mcp-a");
             connection.Searches.BindClient("fixture-response-b", "fixture-mcp-b");
             return connection;
         }
 
-        bool Handle(string command) {
-            if (registry is null) {
+        async Task<bool> Handle(string command, CancellationToken cancellation) {
+            if (connection is null) {
                 return false;
             }
+            ConnectionRegistry registry = connection.Registry;
             switch (command) {
                 case "allow" or "deny":
                     registry.SetSearch(new ModelIdentity(cloud, first.ProviderModel), command == "allow");
@@ -68,6 +73,7 @@ internal static class ConnectionFixture {
                     break;
                 case "rotate":
                     registry.ReplaceKey(cloud, "fixture-rotated");
+                    await connection.Catalog.RefreshAllAsync(cancellation);
                     break;
                 case "remove":
                     registry.RemoveKey(cloud);

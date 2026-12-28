@@ -5,7 +5,10 @@ using Ami.Dto;
 namespace Ami.Configuration;
 
 // вызывается под блокировкой владельца каталога службы
-internal sealed class ConnectionSettingsStore(string directory) {
+internal sealed class ConnectionSettingsStore(string directory, IEnumerable<string>? registered = null) {
+    private readonly HashSet<string> providers = new(registered ?? ["cloudru", "sber"], StringComparer.Ordinal);
+    public bool Accepts(string id) => ProviderId.IsValid(id) && providers.Contains(id);
+
     private const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     private const int Limit = 256 * 1024;
     private readonly string file = Path.Combine(directory, "connections.json");
@@ -24,7 +27,7 @@ internal sealed class ConnectionSettingsStore(string directory) {
             throw new InvalidDataException();
         }
         foreach ((string id, ProviderBinding binding) in bindings) {
-            if (id is not ("cloudru" or "sber") || binding is null || binding.Revision == Guid.Empty ||
+            if (!Accepts(id) || binding is null || binding.Revision == Guid.Empty ||
                 binding.Grants is null || binding.Grants.Any(InvalidGrant) ||
                 binding.Grants.DistinctBy(grant => (grant.ModelId, grant.Action, grant.Recipient)).Count() != binding.Grants.Length) {
                 throw new InvalidDataException();

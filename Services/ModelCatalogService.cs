@@ -1,0 +1,237 @@
+using System.Net;
+using Ami.Clients;
+using Ami.Configuration;
+using Ami.Dto;
+
+namespace Ami.Services;
+
+// общий каталог не знает имен профилей Codex или адресов поставщиков
+internal sealed class ModelCatalogService : IDisposable {
+    private readonly ConnectionRegistry registry;
+    private readonly Dictionary<string, IModelProvider> providers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ProviderSnapshot> snapshots = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, CancellationTokenSource> updates = new(StringComparer.Ordinal);
+    internal long Version { get; private set; }
+
+    public bool Configured {
+        get {
+            lock (registry.Gate) {
+                return providers.Keys.Any(registry.Configured);
+            }
+        }
+    }
+
+    public ModelCatalogService(ConnectionRegistry registry, IEnumerable<IModelProvider> clients) {
+        this.registry = registry;
+        foreach (IModelProvider provider in clients) {
+            if (!ProviderId.IsValid(provider.Id) || !providers.TryAdd(provider.Id, provider)) {
+                throw new InvalidDataException();
+            }
+        }
+        // после перезапуска права доступны лишь после актуальной сверки каталога
+        foreach (string id in providers.Keys) {
+            registry.SuspendCatalog(id);
+        }
+        registry.KeyChanged += Invalidate;
+    }
+
+    private void Invalidate(string id) {
+        if (!providers.ContainsKey(id)) {
+            return;
+        }
+        CancelUpdate(id);
+        snapshots.Remove(id);
+        registry.SuspendCatalog(id);
+        Version++;
+    }
+
+    private void CancelUpdate(string id) {
+        if (updates.Remove(id, out var pending)) {
+            // не вызываем обработчики транспорта внутри блокировки реестра
+            _ = pending.CancelAsync();
+        }
+    }
+
+    public IReadOnlyList<ProviderCatalog> ListProviders() {
+        lock (registry.Gate) {
+            return providers.Values.Select(Describe).ToArray();
+        }
+    }
+
+    public IReadOnlyList<CatalogModel> ListModels() {
+        return ListProviders().SelectMany(provider => provider.Models).ToArray();
+    }
+
+    private ProviderCatalog Describe(IModelProvider provider) {
+        if (registry.Revision(provider.Id) is not Guid revision) {
+            return new(provider.Id, provider.DisplayName, CatalogStatus.NoKey, []);
+        }
+        if (!snapshots.TryGetValue(provider.Id, out ProviderSnapshot? snapshot) || snapshot.Revision != revision) {
+            return new(provider.Id, provider.DisplayName, CatalogStatus.NotLoaded, []);
+        }
+        var models = new List<CatalogModel>(snapshot.Models.Count);
+        foreach (ProviderModel model in snapshot.Models.Values) {
+            var identity = new ModelIdentity(provider.Id, model.Id);
+            string? reason = snapshot.Status switch {
+                CatalogStatus.Ready => model.UnavailableReason,
+                CatalogStatus.AccessDenied => "access_denied",
+                _ => "stale"
+            };
+            bool verified = reason is null && registry.AccessVerified(identity);
+            models.Add(new CatalogModel(identity, provider.DisplayName, model, reason, verified));
+        }
+        return new(provider.Id, provider.DisplayName, snapshot.Status, models);
+    }
+
+    public SelectionResult Resolve(ModelSelection selection) {
+        lock (registry.Gate) {
+            if (selection is null || string.IsNullOrEmpty(selection.ProviderId) || string.IsNullOrEmpty(selection.ModelId) ||
+                !providers.TryGetValue(selection.ProviderId, out IModelProvider? client)) {
+                return SelectionResult.Reject(SelectionError.UnknownModel);
+            }
+            if (registry.Revision(client.Id) is not Guid revision) {
+                return SelectionResult.Reject(SelectionError.NotConfigured);
+            }
+            if (!snapshots.TryGetValue(client.Id, out ProviderSnapshot? snapshot) || snapshot.Revision != revision ||
+                snapshot.Status is CatalogStatus.Failed or CatalogStatus.Stale) {
+                return SelectionResult.Reject(SelectionError.Unavailable);
+            }
+            if (snapshot.Status == CatalogStatus.AccessDenied) {
+                return SelectionResult.Reject(SelectionError.AccessDenied);
+            }
+            if (!snapshot.Models.TryGetValue(selection.ModelId, out ProviderModel? model)) {
+                return SelectionResult.Reject(SelectionError.UnknownModel);
+            }
+            if (model.UnavailableReason is not null) {
+                return SelectionResult.Reject(model.UnavailableReason switch {
+                    "access_denied" => SelectionError.AccessDenied,
+                    "ambiguous_model" => SelectionError.AmbiguousModel,
+                    _ => SelectionError.UnsupportedCapability
+                });
+            }
+            if (!model.Efforts.Contains(selection.Effort, StringComparer.Ordinal)) {
+                return SelectionResult.Reject(SelectionError.UnsupportedEffort);
+            }
+            return SelectionResult.Accept(new SelectedRoute(selection, model, client, revision));
+        }
+    }
+
+    public Task RefreshAllAsync(CancellationToken cancellation) {
+        return Task.WhenAll(providers.Keys.Select(id => RefreshAsync(id, cancellation)));
+    }
+
+    public async Task RefreshAsync(string providerId, CancellationToken cancellation) {
+        IModelProvider provider = providers[providerId];
+        Guid revision;
+        Task<IReadOnlyList<ProviderModel>> loading;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        lock (registry.Gate) {
+            cancellation.ThrowIfCancellationRequested();
+            CancelUpdate(providerId);
+            if (registry.Revision(providerId) is not Guid current) {
+                snapshots.Remove(providerId);
+                return;
+            }
+            revision = current;
+            string? key = registry.ReadKey(providerId, revision);
+            if (key is null) {
+                if (registry.Revision(providerId) == revision) {
+                    Failed(providerId, revision, denied: true);
+                }
+                return;
+            }
+            updates[providerId] = timeout;
+            loading = LoadAsync(provider, key, timeout.Token);
+        }
+
+        try {
+            IReadOnlyList<ProviderModel> rows = await loading;
+            Dictionary<string, ProviderModel> models = Collect(rows);
+            lock (registry.Gate) {
+                cancellation.ThrowIfCancellationRequested();
+                if (!Current(providerId, revision, timeout)) {
+                    return;
+                }
+
+                // решение об удалении модели принимаем только после последней страницы
+                var confirmed = models.Values.Where(model => model.UnavailableReason is null)
+                    .Select(model => model.Id).ToHashSet(StringComparer.Ordinal);
+                registry.Reconcile(providerId, confirmed, "exa");
+                CatalogStatus state = models.Count == 0 ? CatalogStatus.Empty : CatalogStatus.Ready;
+                snapshots[providerId] = new ProviderSnapshot(revision, state, models);
+                Version++;
+            }
+        } catch (Exception error) when (error is not OperationCanceledException || !cancellation.IsCancellationRequested) {
+            lock (registry.Gate) {
+                if (Current(providerId, revision, timeout)) {
+                    bool denied = error is HttpRequestException {
+                        StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+                    };
+                    Failed(providerId, revision, denied);
+                }
+            }
+        } finally {
+            lock (registry.Gate) {
+                if (updates.GetValueOrDefault(providerId) == timeout) {
+                    updates.Remove(providerId);
+                }
+            }
+        }
+    }
+
+    // синхронный отказ адаптера также обрабатывается в пределах одного подключения
+    private static async Task<IReadOnlyList<ProviderModel>> LoadAsync(
+        IModelProvider provider,
+        string key,
+        CancellationToken cancellation) {
+        return await provider.ListModelsAsync(key, cancellation);
+    }
+
+    private bool Current(string id, Guid revision, CancellationTokenSource update) {
+        return updates.GetValueOrDefault(id) == update && registry.Revision(id) == revision;
+    }
+
+    private void Failed(string id, Guid revision, bool denied) {
+        registry.SuspendCatalog(id);
+        IReadOnlyDictionary<string, ProviderModel> previous =
+            snapshots.TryGetValue(id, out ProviderSnapshot? old) && old.Revision == revision
+                ? old.Models
+                : new Dictionary<string, ProviderModel>();
+        CatalogStatus state = denied ? CatalogStatus.AccessDenied :
+            previous.Count == 0 ? CatalogStatus.Failed : CatalogStatus.Stale;
+        snapshots[id] = new ProviderSnapshot(revision, state, previous);
+        Version++;
+    }
+
+    private static Dictionary<string, ProviderModel> Collect(IReadOnlyList<ProviderModel> rows) {
+        var models = new Dictionary<string, ProviderModel>(StringComparer.Ordinal);
+        foreach (ProviderModel row in rows) {
+            if (string.IsNullOrWhiteSpace(row.Id) || row.Id.Any(char.IsControl) ||
+                row.Efforts.Count == 0 || row.Efforts.Any(effort =>
+                    effort is not ("none" or "minimal" or "low" or "medium" or "high" or "xhigh"))) {
+                throw new InvalidDataException();
+            }
+            var levels = Array.AsReadOnly(row.Efforts.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray());
+            ProviderModel model = row with { Efforts = levels };
+            if (!models.TryGetValue(model.Id, out ProviderModel? other)) {
+                models.Add(model.Id, model);
+            } else if (other with { Efforts = levels } != model || !other.Efforts.SequenceEqual(levels)) {
+                models[model.Id] = other with { UnavailableReason = "ambiguous_model" };
+            }
+        }
+        return models;
+    }
+
+    public void Dispose() {
+        lock (registry.Gate) {
+            registry.KeyChanged -= Invalidate;
+            foreach (string id in providers.Keys) {
+                CancelUpdate(id);
+            }
+        }
+        foreach (IModelProvider provider in providers.Values) {
+            provider.Dispose();
+        }
+    }
+}

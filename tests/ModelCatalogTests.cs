@@ -1,0 +1,190 @@
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Ami.Clients;
+using Ami.Codex;
+using Ami.Configuration;
+using Ami.Dto;
+using Ami.Services;
+
+namespace Ami.Tests;
+
+internal static class ModelCatalogTests {
+    private static int passed;
+
+    public static async Task RunAsync() {
+        if (OperatingSystem.IsWindows()) {
+            return;
+        }
+        DirectoryInfo folder = Directory.CreateTempSubdirectory("ami-catalog-");
+        try {
+            await CheckAsync(folder.FullName);
+            Console.WriteLine($"PASS: общий каталог, проверок {passed}");
+        } finally {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    private static async Task CheckAsync(string directory) {
+        var vault = new MemoryVault();
+        GatewaySettings settings = GatewaySettings.Load();
+        CheckCloudDescription(settings.Routes);
+        string id = settings.Routes[0].ProviderModel;
+        var first = new ModelIdentity("cloudru", id);
+        var extra = new ModelIdentity("example", id);
+        var model = new ProviderModel(id, "708B", ["none", "high"], 8192,
+            CacheConvention.IncludedInInputAndTotal, true);
+        var selection = new ModelSelection("example", id, "high");
+        ProviderModel[] many = Enumerable.Range(1, 12).Select(n => model with { Id = $"extra-{n}" }).ToArray();
+        var reply = Task.FromResult<IReadOnlyList<ProviderModel>>([model]);
+        CancellationToken pending = default;
+        var clients = new[] {
+            Provider("cloudru", (_, _) => Task.FromResult<IReadOnlyList<ProviderModel>>([model])),
+            Provider("sber", (_, _) => Task.FromResult<IReadOnlyList<ProviderModel>>([model])),
+            Provider("example", (key, cancellation) => {
+                pending = cancellation;
+                return key.StartsWith("fixture-example", StringComparison.Ordinal)
+                    ? reply : throw new InvalidDataException();
+            })
+        };
+
+        using var connection = new ManagedConnection(directory, vault, settings, clients);
+        ConnectionRegistry registry = connection.Registry;
+        ModelCatalogService catalog = connection.Catalog;
+        var adapter = new CodexModelCatalogAdapter(settings.Routes);
+        string alias = adapter.Alias(extra);
+        var request = new JsonObject { ["reasoning"] = new JsonObject { ["effort"] = "high" } };
+        ProviderCatalog Extra() => catalog.ListProviders().Single(provider => provider.ProviderId == "example");
+        Task Refresh() => catalog.RefreshAsync("example", default);
+        void Next(params ProviderModel[] rows) => reply = Task.FromResult<IReadOnlyList<ProviderModel>>(rows);
+
+        await catalog.RefreshAllAsync(default);
+        Require(!connection.Configured && catalog.ListProviders().All(row => row.Status == CatalogStatus.NoKey));
+        foreach (var client in clients) {
+            registry.ReplaceKey(client.Id, "fixture-" + client.Id);
+        }
+        Require(Extra().Status == CatalogStatus.NotLoaded && catalog.ListModels().Count == 0);
+        Next([model, .. many, model with { Efforts = ["high", "none", "none"] }]);
+        await catalog.RefreshAllAsync(default);
+        Require(Extra().Models.Count == 13 && catalog.ListModels().Count == 15);
+        Require(catalog.ListModels().All(row => !row.Verified && row.Model.DisplayName == "708B"));
+        Require(catalog.ListModels().Select(row => adapter.Alias(row.Identity)).Distinct().Count() == 15);
+        Require(adapter.Alias(first) == settings.Routes[0].Alias);
+        Require(catalog.Resolve(selection).Route?.Selection == selection);
+        Require(connection.Select(request, alias).Route?.Selection == selection);
+        Require(catalog.Resolve(selection with { Effort = "medium" }).Error == SelectionError.UnsupportedEffort);
+        Require(catalog.Resolve(selection with { ProviderId = "other" }).Error == SelectionError.UnknownModel);
+        Require(catalog.Resolve(selection with { ModelId = "" }).Error == SelectionError.UnknownModel);
+        Require(catalog.Resolve(selection with { ProviderId = "sber" }).Route?.Provider == clients[1]);
+        registry.SetSearch(extra, true);
+        Guid grant = registry.SearchGrant(extra)!.Value;
+        Guid revision = registry.Revision("example")!.Value;
+        Require(registry.RecordProbe(extra, revision, true));
+        Require(catalog.ListModels().Single(row => row.Verified).Identity == extra && registry.SearchGrant(first) is null);
+        Next(model with { DisplayName = "Renamed" });
+        await Refresh();
+        Require(connection.Select(request, alias).Route?.Model.DisplayName == "Renamed");
+        Require(registry.SearchGrant(extra) == grant && registry.AccessVerified(extra));
+
+        // отказ записи не публикует неполное обновление и приостанавливает доступ
+        string file = Path.Combine(directory, "connections.json");
+        Require(!File.ReadAllText(file).Contains("fixture-", StringComparison.Ordinal));
+        File.Move(file, file + ".saved");
+        Directory.CreateDirectory(file);
+        Next();
+        await Refresh();
+        Require(Extra().Status == CatalogStatus.Stale && Extra().Models.Count == 1);
+        Require(registry.SearchGrant(extra) is null && !registry.AccessVerified(extra));
+        Require(connection.Select(request, alias).Error == SelectionError.Unavailable);
+        Directory.Delete(file);
+        File.Move(file + ".saved", file);
+        await Refresh();
+        Require(Extra().Status == CatalogStatus.Empty && Extra().Models.Count == 0);
+        Require(connection.Select(request, alias).Error == SelectionError.UnknownModel);
+        reply = Task.FromException<IReadOnlyList<ProviderModel>>(new IOException());
+        await Refresh();
+        Require(Extra().Status == CatalogStatus.Failed && Extra().Models.Count == 0);
+        Next(model, model with { Efforts = ["none"] });
+        await Refresh();
+        Require(Extra().Models.Single().UnavailableReason == "ambiguous_model");
+        Require(connection.Select(request, alias).Error == SelectionError.AmbiguousModel);
+        Next(model with { UnavailableReason = "capabilities_unknown" });
+        await Refresh();
+        Require(catalog.Resolve(selection).Error == SelectionError.UnsupportedCapability);
+        Next(model);
+        await Refresh();
+        Require(registry.SearchGrant(extra) is null);
+        reply = Task.FromException<IReadOnlyList<ProviderModel>>(new HttpRequestException(null, null, HttpStatusCode.Forbidden));
+        await Refresh();
+        Require(Extra().Status == CatalogStatus.AccessDenied && !Extra().Models.Single().Verified);
+        Require(connection.Select(request, alias).Error == SelectionError.AccessDenied);
+        Require(catalog.Resolve(selection with { ProviderId = "cloudru" }).Route is not null);
+
+        // запоздавшая страница не может затереть более свежий ответ
+        var late = new TaskCompletionSource<IReadOnlyList<ProviderModel>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        reply = late.Task;
+        Task older = Refresh();
+        CancellationToken oldRequest = pending;
+        Next(model);
+        await Refresh();
+        Require(oldRequest.IsCancellationRequested);
+        late.SetResult([]);
+        await older;
+        Require(Extra().Status == CatalogStatus.Ready && Extra().Models.Count == 1);
+        SelectedRoute previous = connection.Select(request, alias).Route!;
+        registry.SetSearch(extra, true);
+        Require(registry.RecordProbe(extra, revision, true));
+
+        var delayed = new TaskCompletionSource<IReadOnlyList<ProviderModel>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        reply = delayed.Task;
+        Task rotating = Refresh();
+        registry.ReplaceKey("example", "fixture-example-new");
+        Require(pending.IsCancellationRequested);
+        delayed.SetResult([model]);
+        await rotating;
+        Require(Extra().Status == CatalogStatus.NotLoaded && Extra().Models.Count == 0);
+        Require(!registry.AccessVerified(extra) && registry.SearchGrant(extra) is null);
+        Next(model);
+        await Refresh();
+        Require(connection.Send(previous, [], default) is null);
+        Require(connection.Select(request, alias).Route is SelectedRoute next && next.Revision != previous.Revision);
+        Require(!registry.RecordProbe(extra, revision, true));
+        registry.RemoveKey("example");
+        Require(Extra().Status == CatalogStatus.NoKey && connection.Select(request, alias).Route is null);
+        Require(catalog.ListModels().Count == 2 && connection.Configured);
+    }
+
+    private static void CheckCloudDescription(RouteSettings[] routes) {
+        string id = routes[0].ProviderModel;
+        using var cloud = new CloudModelProvider(routes);
+        ProviderModel Describe(object fields) {
+            byte[] page = JsonSerializer.SerializeToUtf8Bytes(new { data = new[] { fields } });
+            var rows = new List<ProviderModel>();
+            ProviderCatalogReader.AppendPage(page, rows, "fixture-credential", default);
+            return cloud.Describe(rows.Single());
+        }
+
+        ProviderModel known = Describe(new { id });
+        Require(known.UnavailableReason is null && known.SupportsTools && known.Efforts.Single() == "none");
+        Require(known.CacheConvention == routes[0].CacheConvention && known.ContextWindow == 1000000);
+        Require(Describe(new { id, available = false }).UnavailableReason == "access_denied");
+        Require(Describe(new { id = "other" }).UnavailableReason == "capabilities_unknown");
+        Require(Describe(new { id, supports_tools = false }).UnavailableReason == "capabilities_unknown");
+        ProviderModel limited = Describe(new { id, supports_tools = false, efforts = new[] { "high" } });
+        Require(!limited.SupportsTools && limited.Efforts.Single() == "high" && limited.UnavailableReason is null);
+    }
+
+    private static FixtureProvider Provider(
+        string id,
+        Func<string, CancellationToken, Task<IReadOnlyList<ProviderModel>>> load) {
+        var transport = new ChatCompletionsProvider(id, id, new Uri("http://127.0.0.1:1/v1/"), 1, 1);
+        return new FixtureProvider(transport, load);
+    }
+
+    private static void Require(bool success) {
+        if (!success) {
+            throw new InvalidOperationException($"Проверка каталога {passed + 1}");
+        }
+        passed++;
+    }
+}

@@ -200,6 +200,8 @@ def main():
         service.check(dll)
         subprocess.run([sys.executable, "-B", ROOT / "tests/check_connections.py", dll], cwd=ROOT,
                        timeout=100, check=True)
+        subprocess.run([sys.executable, "-B", ROOT / "tests/check_catalog.py", dll], cwd=ROOT,
+                       timeout=130, check=True)
         binary = build(root / "AMI.app")
         home = root / "home"
         home.mkdir(mode=0o700)

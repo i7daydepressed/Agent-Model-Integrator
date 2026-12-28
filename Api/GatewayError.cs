@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Ami.Dto;
 using Ami.Exceptions;
 
 namespace Ami.Api;
@@ -7,6 +8,7 @@ internal sealed record GatewayError(int Status, string Code, string Message) {
     public static GatewayError FromInput(string code) {
         return code switch {
             "unsupported_model" => new(400, code, "Выберите модель из каталога AMI."),
+            "unsupported_capability" => new(400, code, "Выбранная модель не поддерживает инструменты в запросе или истории."),
             "web_search_unavailable" => new(400, code,
                 "Встроенный веб-поиск для этой модели недоступен. Запрос не отправлен."),
             "inline_tools_limit" => new(400, code,
@@ -17,10 +19,25 @@ internal sealed record GatewayError(int Status, string Code, string Message) {
         };
     }
 
+    public static GatewayError Selection(SelectionError error) {
+        return error switch {
+            SelectionError.NotConfigured => NotConfigured,
+            SelectionError.UnknownModel => FromInput("unsupported_model"),
+            SelectionError.AmbiguousModel => new(400, "ambiguous_selection", "Укажите одну модель и один уровень усилия."),
+            SelectionError.AccessDenied => new(403, "provider_access", "Нет доступа к выбранной модели."),
+            SelectionError.UnsupportedEffort => new(400, "unsupported_effort", "Выберите доступный для модели уровень усилия."),
+            SelectionError.UnsupportedCapability => new(400, "unsupported_capability", "Возможность не подтверждена для этой модели."),
+            _ => new(503, "catalog_unavailable", "Каталог выбранного подключения недоступен. Обновите его в AMI.")
+        };
+    }
+
     public static GatewayError Provider(int status, bool managed = false) {
         return status switch {
-            401 when managed => new(401, "provider_auth", "Проверьте ключ Cloud.ru в настройках подключения AMI."),
+            401 when managed => new(401, "provider_auth", "Проверьте ключ в настройках выбранного подключения AMI."),
             401 => new(401, "provider_auth", "Проверьте ключ Cloud.ru и пересоздайте контейнер."),
+            403 when managed => new(403, "provider_access", "Проверьте доступ выбранного подключения к модели."),
+            400 or 422 when managed => new(status, "provider_request", "Провайдер отклонил запрос. Проверьте историю и инструменты."),
+            429 when managed => new(429, "provider_limit", "Проверьте квоту и частоту запросов выбранного провайдера."),
             403 => new(403, "provider_access", "Проверьте доступ ключа Cloud.ru к модели."),
             400 or 422 => new(status, "provider_request", "Cloud.ru отклонил формат запроса. Проверьте историю и инструменты."),
             429 => new(429, "provider_limit", "Проверьте квоту и частоту запросов в Cloud.ru."),

@@ -29,8 +29,7 @@ internal sealed class GatewayServer : IAsyncDisposable {
         if (connection is null) {
             models = new ModelsController(catalog);
         } else {
-            byte[] empty = Ami.Codex.ModelCatalog.Build([], null);
-            models = new ModelsController(() => connection.Configured ? catalog : empty);
+            models = new ModelsController(connection.CodexCatalog, connection.Catalog.ListProviders);
         }
         if (service is not null) {
             responses = new ResponsesController(service, settings, stopping);

@@ -23,6 +23,9 @@ internal static class UnitTests {
             Console.WriteLine("PASS: изолированная связка ключей");
             return 0;
         }
+        if (args is ["catalog"]) {
+            return await CatalogFixture.RunAsync();
+        }
         if (args is ["connections"]) {
             return await ConnectionFixture.RunAsync();
         }
@@ -43,6 +46,7 @@ internal static class UnitTests {
         CheckCredentials();
         ProviderVaultTests.Run();
         ConnectionTests.Run();
+        await ModelCatalogTests.RunAsync();
         CheckUsage();
         CheckRequestMapping();
         CheckExternalMessages();

@@ -1,41 +1,72 @@
+using System.Text.Json.Nodes;
 using Ami.Clients;
+using Ami.Codex;
 using Ami.Configuration;
+using Ami.Dto;
 
 namespace Ami.Services;
 
-internal sealed class ManagedConnection {
-    private readonly Uri? modelEndpoint;
+internal sealed class ManagedConnection : IDisposable {
+    private readonly CodexModelCatalogAdapter adapter;
     private readonly Uri? searchEndpoint;
+    private readonly int? compactAt;
     public const string Cloud = "cloudru";
     public ConnectionRegistry Registry { get; }
+    public ModelCatalogService Catalog { get; }
     public SearchBindings Searches { get; }
-    public bool Configured => Registry.Configured(Cloud);
+    private readonly CodexModelSelection selection;
+    public bool Configured => Catalog.Configured;
 
     public ManagedConnection(
         string directory,
         IProviderVault vault,
         GatewaySettings settings,
-        Uri? modelEndpoint = null,
+        IEnumerable<IModelProvider>? providers = null,
         Uri? searchEndpoint = null) {
-        this.modelEndpoint = modelEndpoint;
         this.searchEndpoint = searchEndpoint;
-        var store = new ConnectionSettingsStore(directory);
+        IModelProvider[]? clients = providers?.ToArray();
+        var store = new ConnectionSettingsStore(directory, clients?.Select(client => client.Id));
         Registry = new ConnectionRegistry(vault, store);
-        var confirmed = settings.Routes.Select(route => route.ProviderModel).ToHashSet(StringComparer.Ordinal);
-        Registry.Reconcile(Cloud, confirmed, "exa");
+        adapter = new CodexModelCatalogAdapter(settings.Routes);
+        selection = new CodexModelSelection(adapter);
+        compactAt = GatewaySettings.ReadCompactionLimit();
+        Catalog = new ModelCatalogService(Registry, clients ?? [new CloudModelProvider(settings.Routes)]);
         Searches = new SearchBindings(Registry, TimeProvider.System);
     }
 
-    public ResponseService CreateResponseService(GatewaySettings settings) {
-        return new ResponseService(settings, CreateClient, this);
+    public byte[] CodexCatalog() => adapter.Build(Catalog.ListModels(), compactAt);
+
+    public SelectionResult Select(JsonObject request, string alias) {
+        lock (Registry.Gate) {
+            if (!Configured) {
+                return SelectionResult.Reject(SelectionError.NotConfigured);
+            }
+            return selection.Resolve(request, alias, Catalog.Version, Catalog.ListModels, Catalog.Resolve);
+        }
     }
 
-    private CloudRuClient CreateClient(RouteSettings route) {
-        return new CloudRuClient(route, null, modelEndpoint);
+    // очередь не дает права использовать удаленную модель или новую редакцию ключа
+    public Task<HttpResponseMessage>? Send(
+        SelectedRoute route,
+        byte[] payload,
+        CancellationToken cancellation) {
+        lock (Registry.Gate) {
+            SelectedRoute? current = Catalog.Resolve(route.Selection).Route;
+            if (current is null || current.Revision != route.Revision ||
+                current.Model.CacheConvention != route.Model.CacheConvention ||
+                current.Model.SupportsTools != route.Model.SupportsTools) {
+                return null;
+            }
+            string? key = Registry.ReadKey(route.Selection.ProviderId, route.Revision);
+            cancellation.ThrowIfCancellationRequested();
+            return key is null ? null : route.Provider.SendAsync(key, payload, cancellation);
+        }
     }
 
     public WebSearchService CreateSearchService() {
         var client = searchEndpoint is null ? new ExaSearchClient() : new ExaSearchClient(searchEndpoint);
         return new WebSearchService(Searches, client);
     }
+
+    public void Dispose() => Catalog.Dispose();
 }

@@ -9,9 +9,11 @@ internal sealed class ConnectionRegistry {
     private Dictionary<string, ProviderBinding> bindings;
     private readonly HashSet<ModelIdentity> verified = [];
     private readonly Dictionary<string, HashSet<string>> catalogs = new(StringComparer.Ordinal);
+    private readonly HashSet<string> stale = new(StringComparer.Ordinal);
     private readonly HashSet<string> locked = new(StringComparer.Ordinal);
     private readonly HashSet<ModelIdentity> suspended = [];
     private readonly HashSet<string> blocked = new(StringComparer.Ordinal);
+    internal event Action<string>? KeyChanged;
     internal Lock Gate { get; } = new();
 
     public ConnectionRegistry(IProviderVault vault, ConnectionSettingsStore store) {
@@ -34,7 +36,7 @@ internal sealed class ConnectionRegistry {
     public void RemoveKey(string providerId) => ChangeKey(providerId, null);
 
     private void ChangeKey(string providerId, string? key) {
-        if (providerId is not ("cloudru" or "sber")) {
+        if (!store.Accepts(providerId)) {
             throw new InvalidDataException();
         }
 
@@ -63,6 +65,7 @@ internal sealed class ConnectionRegistry {
                 } catch {
                     blocked.Add(providerId);
                     verified.RemoveWhere(model => model.ProviderId == providerId);
+                    KeyChanged?.Invoke(providerId);
                     throw new IOException("vault_recovery_required");
                 }
                 throw;
@@ -70,6 +73,9 @@ internal sealed class ConnectionRegistry {
             bindings = next;
             blocked.Remove(providerId);
             locked.Remove(providerId);
+            catalogs.Remove(providerId);
+            stale.Remove(providerId);
+            KeyChanged?.Invoke(providerId);
             suspended.RemoveWhere(model => model.ProviderId == providerId);
             verified.RemoveWhere(model => model.ProviderId == providerId);
         }
@@ -107,6 +113,7 @@ internal sealed class ConnectionRegistry {
                 // поврежденную запись блокируем до замены ключа
             }
             blocked.Add(providerId);
+            KeyChanged?.Invoke(providerId);
             verified.RemoveWhere(model => model.ProviderId == providerId);
             return null;
         }
@@ -133,7 +140,7 @@ internal sealed class ConnectionRegistry {
     }
 
     private bool Available(ModelIdentity model) {
-        return !locked.Contains(model.ProviderId) &&
+        return !locked.Contains(model.ProviderId) && !stale.Contains(model.ProviderId) &&
             (!catalogs.TryGetValue(model.ProviderId, out var models) || models.Contains(model.ModelId));
     }
 
@@ -166,6 +173,13 @@ internal sealed class ConnectionRegistry {
         }
     }
 
+    public void SuspendCatalog(string providerId) {
+        lock (Gate) {
+            stale.Add(providerId);
+            verified.RemoveWhere(model => model.ProviderId == providerId);
+        }
+    }
+
     public void Reconcile(string providerId, IReadOnlySet<string> confirmedModels, string recipient) {
         lock (Gate) {
             catalogs[providerId] = new HashSet<string>(confirmedModels, StringComparer.Ordinal);
@@ -179,6 +193,7 @@ internal sealed class ConnectionRegistry {
             if (current.Length != kept.Length) {
                 SaveGrants(providerId, kept);
             }
+            stale.Remove(providerId);
         }
     }
 

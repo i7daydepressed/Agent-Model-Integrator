@@ -14,7 +14,10 @@
     <Compile Include="SingleByteStream.cs" />
     <Compile Include="StartedResponseFeature.cs" />
     <Compile Include="UnitTests.cs" />
+    <Compile Include="CatalogFixture.cs" />
+    <Compile Include="FixtureProvider.cs" />
     <Compile Include="ConnectionFixture.cs" />
+    <Compile Include="ModelCatalogTests.cs" />
     <Compile Include="MemoryVault.cs" />
     <Compile Include="ConnectionTests.cs" />
     <Compile Include="SearchClock.cs" />

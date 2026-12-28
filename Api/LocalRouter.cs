@@ -37,6 +37,8 @@ internal sealed class LocalRouter(
         } else if (HttpMethods.IsGet(request.Method) &&
                    (suffix == "/models" || suffix.StartsWith("/models?", StringComparison.Ordinal))) {
             await models.GetAsync(context);
+        } else if (HttpMethods.IsGet(request.Method) && suffix == "/catalog") {
+            await models.GetCatalogAsync(context);
         } else if (HttpMethods.IsPost(request.Method) && suffix == "/responses") {
             if (responses is null) {
                 await GatewayError.NotConfigured.SendAsync(context);

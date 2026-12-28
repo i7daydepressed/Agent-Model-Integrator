@@ -71,6 +71,9 @@ internal sealed class ChatRequestMapper(
         bool streaming = input["stream"]?.GetValue<bool>() ?? false;
         bool allowParallelCalls = input["parallel_tool_calls"]?.GetValue<bool>() ?? true;
         ValidateClientOptions(input);
+        if (!options.SupportsTools && input["tools"] is JsonArray { Count: > 0 }) {
+            throw new RequestValidationException("unsupported_capability");
+        }
         if (input["tools"] is JsonNode tools) {
             AddTools(tools.AsArray(), offeredByClient: true);
         }
@@ -89,6 +92,11 @@ internal sealed class ChatRequestMapper(
             throw InvalidRequest();
         }
 
+        // история может восстановить функции даже при пустом списке tools
+        if (!options.SupportsTools && (historicalNames.Count != 0 || definitions.Count != 0)) {
+            throw new RequestValidationException("unsupported_capability");
+        }
+
         // клиент может прислать только сводку, в которой уже нет исходного события
         messages.Insert(0, new JsonObject {
             ["role"] = "system",
@@ -101,6 +109,9 @@ internal sealed class ChatRequestMapper(
             ["stream"] = true,
             ["stream_options"] = new JsonObject { ["include_usage"] = true }
         };
+        if (options.Effort != "none") {
+            chat["reasoning_effort"] = options.Effort;
+        }
         if (input["max_output_tokens"] is JsonNode maximum) {
             int maxTokens = maximum.GetValue<int>();
             if (maxTokens <= 0) {

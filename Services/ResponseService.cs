@@ -18,32 +18,16 @@ internal sealed class ResponseService : IDisposable {
         : this(settings, route => new CloudRuClient(route, key)) {
     }
 
-    internal ResponseService(
-        GatewaySettings settings,
-        Func<RouteSettings, CloudRuClient> createClient,
-        ManagedConnection? connection = null) {
-        this.connection = connection;
+    internal ResponseService(GatewaySettings settings, Func<RouteSettings, CloudRuClient> createClient) {
         activeRequests = RequestLimits.Create(settings.ActiveRequests);
-
         foreach (RouteSettings route in settings.Routes) {
-            CloudRuClient provider = createClient(route);
-            routes.Add(route.Alias, provider);
+            routes.Add(route.Alias, createClient(route));
         }
     }
 
-    private Task<HttpResponseMessage>? Send(
-        CloudRuClient provider,
-        byte[] payload,
-        Guid? revision,
-        CancellationToken cancellation) {
-        if (connection is null) {
-            return provider.SendAsync(payload, cancellation);
-        }
-        lock (connection.Registry.Gate) {
-            string? key = revision is Guid expected ? connection.Registry.ReadKey(ManagedConnection.Cloud, expected) : null;
-            cancellation.ThrowIfCancellationRequested();
-            return key is null ? null : provider.SendAsync(payload, cancellation, key);
-        }
+    internal ResponseService(GatewaySettings settings, ManagedConnection connection) {
+        this.connection = connection;
+        activeRequests = RequestLimits.Create(settings.ActiveRequests);
     }
 
     public async Task<GatewayError?> RespondAsync(
@@ -51,22 +35,60 @@ internal sealed class ResponseService : IDisposable {
         HttpResponse response,
         CancellationToken cancellation,
         CancellationToken interrupted) {
-        Guid? revision = connection?.Registry.Revision(ManagedConnection.Cloud);
-        if (connection is not null && revision is null) {
-            return GatewayError.NotConfigured;
+        IHeaderDictionary headers = response.HttpContext.Request.Headers;
+        if (request["model"] is not JsonValue model || !model.TryGetValue(out string? alias) || alias is null) {
+            connection?.Searches.Invalidate(headers);
+            return connection is { Configured: false } ? GatewayError.NotConfigured : GatewayError.FromInput("unsupported_model");
         }
-        if (request["model"] is not JsonValue model || !model.TryGetValue(out string? alias) ||
-            alias is null || !routes.TryGetValue(alias, out CloudRuClient? provider)) {
-            connection?.Searches.Invalidate(response.HttpContext.Request.Headers);
-            return GatewayError.FromInput("unsupported_model");
+        if (connection is null) {
+            if (!routes.TryGetValue(alias, out CloudRuClient? legacy)) {
+                return GatewayError.FromInput("unsupported_model");
+            }
+            return await ExecuteAsync(request, response, legacy.Options, legacy.Places,
+                payload => legacy.SendAsync(payload, cancellation), null, cancellation, interrupted);
         }
 
-        var identity = new ModelIdentity(ManagedConnection.Cloud, provider.Options.ProviderModel);
-        IHeaderDictionary headers = response.HttpContext.Request.Headers;
-        SearchContext? turn = connection?.Searches.Begin(headers, alias, identity);
-        // ожидание в очереди одного маршрута не расходует общие места для отправки
+        SelectionResult selection = connection.Select(request, alias);
+        if (selection.Route is not SelectedRoute route) {
+            connection.Searches.Invalidate(headers);
+            return GatewayError.Selection(selection.Error!.Value);
+        }
+        var identity = new ModelIdentity(route.Selection.ProviderId, route.Selection.ModelId);
+        SearchContext? turn = connection.Searches.Begin(headers, alias, identity);
+        var options = new ChatAdapterOptions(alias, route.Model.Id, route.Model.CacheConvention,
+            route.Selection.Effort, route.Model.SupportsTools);
+        bool sent = false;
+        bool success = false;
+        try {
+            Task<HttpResponseMessage>? Send(byte[] payload) {
+                Task<HttpResponseMessage>? task = connection.Send(route, payload, cancellation);
+                sent = task is not null;
+                return task;
+            }
+
+            GatewayError? error = await ExecuteAsync(request, response, options, route.Provider.Places, Send,
+                turn, cancellation, interrupted, completed => success = completed);
+            return error;
+        } finally {
+            if (sent) {
+                connection.Registry.RecordProbe(identity, route.Revision, success);
+            }
+        }
+    }
+
+    private async Task<GatewayError?> ExecuteAsync(
+        JsonObject request,
+        HttpResponse response,
+        ChatAdapterOptions options,
+        ConcurrencyLimiter places,
+        Func<byte[], Task<HttpResponseMessage>?> send,
+        SearchContext? turn,
+        CancellationToken cancellation,
+        CancellationToken interrupted,
+        Action<bool>? completed = null) {
+        // ожидание в очереди одного поставщика не расходует общие места для отправки
         // https://github.com/dotnet/runtime/blob/e90aefe1c96f1632dd6892fb72fc179ef60d64a6/src/libraries/System.Threading.RateLimiting/src/System/Threading/RateLimiting/ConcurrencyLimiter.cs#L115-L193
-        using RateLimitLease local = await provider.Places.AcquireAsync(1, cancellation);
+        using RateLimitLease local = await places.AcquireAsync(1, cancellation);
         if (!local.IsAcquired) {
             return GatewayError.Busy;
         }
@@ -74,38 +96,30 @@ internal sealed class ResponseService : IDisposable {
         if (!global.IsAcquired) {
             return GatewayError.Busy;
         }
-
-        PreparedChatRequest prepared = ChatRequestMapper.Prepare(request, provider.Options, cancellation);
+        PreparedChatRequest prepared = ChatRequestMapper.Prepare(request, options, cancellation);
         if (prepared.WebSearchUnavailable) {
             response.Headers["X-AMI-Unavailable-Tools"] = "web_search";
         }
-        Task<HttpResponseMessage>? sending = Send(provider, prepared.Payload, revision, cancellation);
+        Task<HttpResponseMessage>? sending = send(prepared.Payload);
         if (sending is null) {
             return GatewayError.NotConfigured;
         }
-        bool success = false;
-        try {
-            using HttpResponseMessage upstream = await sending;
-            if (upstream.StatusCode != HttpStatusCode.OK) {
-                return GatewayError.Provider((int)upstream.StatusCode, connection is not null);
-            }
-
-            string? mediaType = upstream.Content.Headers.ContentType?.MediaType;
-            if (!string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase)) {
-                return GatewayError.Provider(502);
-            }
-            await using Stream stream = await upstream.Content.ReadAsStreamAsync(cancellation);
-            Action<JsonObject>? onCall = null;
-            if (connection is not null && turn is not null) {
-                onCall = item => connection.Searches.Register(turn, item);
-            }
-            success = await ChatResponseMapper.WriteResponseAsync(stream, response, prepared, cancellation, interrupted, onCall);
-            return null;
-        } finally {
-            if (revision is Guid completed) {
-                connection?.Registry.RecordProbe(identity, completed, success);
-            }
+        using HttpResponseMessage upstream = await sending;
+        if (upstream.StatusCode != HttpStatusCode.OK) {
+            return GatewayError.Provider((int)upstream.StatusCode, connection is not null);
         }
+        string? mediaType = upstream.Content.Headers.ContentType?.MediaType;
+        if (!string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase)) {
+            return GatewayError.Provider(502);
+        }
+        await using Stream stream = await upstream.Content.ReadAsStreamAsync(cancellation);
+        Action<JsonObject>? onCall = null;
+        if (connection is not null && turn is not null) {
+            onCall = item => connection.Searches.Register(turn, item);
+        }
+        bool success = await ChatResponseMapper.WriteResponseAsync(stream, response, prepared, cancellation, interrupted, onCall);
+        completed?.Invoke(success);
+        return null;
     }
 
     public void Dispose() {

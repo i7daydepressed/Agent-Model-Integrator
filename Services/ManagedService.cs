@@ -22,7 +22,8 @@ internal static class ManagedService {
         GatewaySettings settings,
         ResponseService? service,
         Func<ManagedConnection>? connect = null,
-        Func<string, bool>? command = null) {
+        Func<string, CancellationToken, Task<bool>>? command = null,
+        bool loadCatalog = false) {
         if (!OperatingSystem.IsMacOS() || Environment.IsPrivilegedProcess ||
             !Console.IsInputRedirected || !Console.IsOutputRedirected) {
             return ServiceChannel.Fail("unsupported");
@@ -41,14 +42,26 @@ internal static class ManagedService {
                 }
 
                 string routeFile = Path.Combine(directory, "route");
-                ManagedConnection? connection = connect?.Invoke();
-                using ResponseService? managed = connection?.CreateResponseService(settings);
+                using ManagedConnection? connection = connect?.Invoke();
+                if (connection is not null && loadCatalog) {
+                    await connection.Catalog.RefreshAllAsync(default);
+                }
+                using ResponseService? managed = connection is null ? null : new ResponseService(settings, connection);
                 WebSearchService? search = connection?.CreateSearchService();
                 var firstModel = new Ami.Dto.ModelIdentity(ManagedConnection.Cloud, settings.Routes[0].ProviderModel);
                 channel = new ServiceChannel(
                     () => connection?.Configured ?? service is not null,
                     () => connection?.Registry.AccessVerified(firstModel) == true,
-                    command);
+                    HandleAsync);
+
+                async Task<bool> HandleAsync(string name, CancellationToken cancellation) {
+                    if (connection is not null && name == "refresh") {
+                        await connection.Catalog.RefreshAllAsync(cancellation);
+                        return true;
+                    }
+                    return command is not null && await command(name, cancellation);
+                }
+
                 await using var server = new GatewayServer(port, settings, catalog, managed ?? service,
                     localOnly: true, connection, search);
                 await server.StartLocalAsync(port, routeFile);

@@ -76,6 +76,11 @@ def receiver(handler):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    def end_headers(self):
+        # после ответа имитатор закрывает сокет, в том числе между шагами MCP
+        self.send_header("Connection", "close")
+        super().end_headers()
+
     def log_message(self, *_):
         pass
 
