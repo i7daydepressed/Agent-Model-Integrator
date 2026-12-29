@@ -11,6 +11,7 @@
   <ItemGroup>
     <Compile Include="*.cs" />
     <Compile Include="Profiles/*.cs" />
+    <Compile Include="../Dto/Dashboard*.cs" Link="Dto/%(Filename)%(Extension)" />
     <Compile Include="../Configuration/LocalAddress.cs" Link="Configuration/LocalAddress.cs" />
     <Compile Include="../Configuration/ServiceLocation.cs" Link="Configuration/ServiceLocation.cs" />
     <InternalsVisibleTo Include="Ami.ProfileTests" />

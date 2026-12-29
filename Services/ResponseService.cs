@@ -57,7 +57,7 @@ internal sealed class ResponseService : IDisposable {
         SearchContext? turn = connection.Searches.Begin(headers, alias, identity);
         var options = new ChatAdapterOptions(alias, route.Model.Id, route.Model.CacheConvention,
             route.Selection.Effort, route.Model.SupportsTools, route.Provider.Protocol);
-        bool keyRejected = false;
+        GatewayError? failure = null;
         bool sent = false;
         bool success = false;
         try {
@@ -67,13 +67,20 @@ internal sealed class ResponseService : IDisposable {
                 return task;
             }
 
-            GatewayError? error = await ExecuteAsync(request, response, options, route.Provider.Places, Send,
+            failure = await ExecuteAsync(request, response, options, route.Provider.Places, Send,
                 turn, cancellation, interrupted, route.Provider, completed => success = completed);
-            keyRejected = error?.Status == 401;
-            return error;
+            return failure;
+        } catch (Exception error) {
+            failure = GatewayError.FromException(error);
+            throw;
         } finally {
             if (sent) {
-                connection.Registry.RecordProbe(identity, route.Revision, success, keyRejected);
+                string? reason = interrupted.IsCancellationRequested ? "cancelled" : failure?.Code;
+                connection.Registry.RecordProbe(identity, route.Revision, success, failure?.Status == 401,
+                    reason ?? "incomplete", failure?.RetryAfterSeconds);
+            } else if (failure?.Code is "busy" or "timeout") {
+                connection.Registry.RecordLocalError(identity, route.Revision,
+                    interrupted.IsCancellationRequested ? "cancelled" : failure.Code);
             }
         }
     }

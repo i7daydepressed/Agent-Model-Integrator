@@ -15,6 +15,12 @@ internal sealed class ModelCatalogService : IDisposable {
     private readonly Dictionary<string, CancellationTokenSource> updates = new(StringComparer.Ordinal);
     internal long Version { get; private set; }
 
+    internal DateTimeOffset? RefreshedAt(string providerId) {
+        lock (registry.Gate) {
+            return snapshots.GetValueOrDefault(providerId)?.RefreshedAt;
+        }
+    }
+
     public bool Configured {
         get {
             lock (registry.Gate) {
@@ -165,7 +171,7 @@ internal sealed class ModelCatalogService : IDisposable {
                 registry.Reconcile(providerId, confirmed, "exa");
                 CatalogStatus state = models.Count == 0 ? CatalogStatus.Empty : CatalogStatus.Ready;
                 deferred.Remove(providerId);
-                snapshots[providerId] = new ProviderSnapshot(revision, state, models);
+                snapshots[providerId] = new ProviderSnapshot(revision, state, models, DateTimeOffset.UtcNow);
                 Version++;
             }
         } catch (CatalogBusyException) {
@@ -215,7 +221,7 @@ internal sealed class ModelCatalogService : IDisposable {
                 : new Dictionary<string, ProviderModel>();
         CatalogStatus state = denied ? CatalogStatus.AccessDenied :
             previous.Count == 0 ? CatalogStatus.Failed : CatalogStatus.Stale;
-        snapshots[id] = new ProviderSnapshot(revision, state, previous);
+        snapshots[id] = new ProviderSnapshot(revision, state, previous, old?.Revision == revision ? old.RefreshedAt : null);
         Version++;
     }
 

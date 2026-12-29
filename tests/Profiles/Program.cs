@@ -3,6 +3,10 @@ namespace Ami.Tests;
 internal static class Program {
     [STAThread]
     public static void Main(string[] args) {
+        if (args is ["dashboard"]) {
+            DashboardTests.Run();
+            return;
+        }
         if (args is ["panel"]) {
             ProfilePanelTests.Run();
             return;

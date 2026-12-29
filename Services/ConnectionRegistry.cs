@@ -8,6 +8,8 @@ internal sealed class ConnectionRegistry {
     private readonly ConnectionSettingsStore store;
     private Dictionary<string, ProviderBinding> bindings;
     private readonly HashSet<ModelIdentity> verified = [];
+    private readonly HashSet<string> rejectedKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<ModelIdentity, ModelActivity> activity = [];
     private readonly Dictionary<string, HashSet<string>> catalogs = new(StringComparer.Ordinal);
     private readonly HashSet<string> stale = new(StringComparer.Ordinal);
     private readonly HashSet<string> locked = new(StringComparer.Ordinal);
@@ -70,6 +72,8 @@ internal sealed class ConnectionRegistry {
                 }
                 throw;
             }
+            rejectedKeys.Remove(providerId);
+            ClearActivity(providerId);
             bindings = next;
             blocked.Remove(providerId);
             locked.Remove(providerId);
@@ -125,12 +129,58 @@ internal sealed class ConnectionRegistry {
         }
     }
 
-    public bool RecordProbe(ModelIdentity model, Guid revision, bool success, bool keyRejected = false) {
+    private void ClearActivity(string providerId, IReadOnlySet<string>? keep = null) {
+        foreach (ModelIdentity identity in activity.Keys.Where(item => item.ProviderId == providerId &&
+            keep?.Contains(item.ModelId) != true).ToArray()) {
+            activity.Remove(identity);
+        }
+    }
+
+    internal void RecordLocalError(ModelIdentity model, Guid revision, string error) {
+        lock (Gate) {
+            if (Revision(model.ProviderId) == revision && Available(model)) {
+                activity[model] = new ModelActivity(LastActivity(model)?.AnsweredAt, error, null);
+            }
+        }
+    }
+
+    internal bool KeyRejected(string providerId) {
+        lock (Gate) {
+            return rejectedKeys.Contains(providerId);
+        }
+    }
+
+    internal ModelActivity? LastActivity(ModelIdentity model) {
+        lock (Gate) {
+            return activity.GetValueOrDefault(model);
+        }
+    }
+
+    internal bool HasSavedSearch(ModelIdentity model) {
+        lock (Gate) {
+            return Configured(model.ProviderId) && bindings[model.ProviderId].Grants.Any(grant =>
+                grant.ModelId == model.ModelId && grant.Action == "web_search" && grant.Recipient == "exa");
+        }
+    }
+
+    public bool RecordProbe(
+        ModelIdentity model,
+        Guid revision,
+        bool success,
+        bool keyRejected = false,
+        string? error = null,
+        int? retrySeconds = null) {
         lock (Gate) {
             if (Revision(model.ProviderId) != revision) {
                 return false;
             }
+            DateTimeOffset now = DateTimeOffset.UtcNow;
             if (keyRejected) {
+                rejectedKeys.Add(model.ProviderId);
+                foreach (var entry in activity.Keys.Where(item => item.ProviderId == model.ProviderId).ToArray()) {
+                    activity[entry] = activity[entry] with { Error = "provider_auth", RetryAt = null };
+                }
+                activity[model] = new ModelActivity(LastActivity(model)?.AnsweredAt, "provider_auth", null);
                 // отказ относится ко всему ключу, но не к его замене или другому подключению
                 verified.RemoveWhere(entry => entry.ProviderId == model.ProviderId);
                 return false;
@@ -138,7 +188,12 @@ internal sealed class ConnectionRegistry {
             if (!Available(model)) {
                 return false;
             }
+            DateTimeOffset? retryAt = retrySeconds is int seconds ? now.AddSeconds(seconds) : null;
+            activity[model] = success
+                ? new ModelActivity(now, null, null)
+                : new ModelActivity(LastActivity(model)?.AnsweredAt, error, retryAt);
             if (success) {
+                rejectedKeys.Remove(model.ProviderId);
                 verified.Add(model);
             } else {
                 verified.Remove(model);
@@ -190,6 +245,7 @@ internal sealed class ConnectionRegistry {
 
     public void Reconcile(string providerId, IReadOnlySet<string> confirmedModels, string recipient) {
         lock (Gate) {
+            ClearActivity(providerId, confirmedModels);
             catalogs[providerId] = new HashSet<string>(confirmedModels, StringComparer.Ordinal);
             if (!Configured(providerId)) {
                 return;

@@ -13,6 +13,7 @@ import tempfile
 import time
 
 import check_service as service
+import check_window
 from check_service import check_free, free_port, prefix, request, require, upstream
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -191,6 +192,7 @@ def main():
         subprocess.run(["dotnet", "publish", "tests/Ami.Tests.csproj", "-c", "Release", "--nologo",
                         "-o", dll.parent], cwd=ROOT, check=True)
         check_profiles(root)
+        check_window.check(root, dll, ROOT / "Desktop/bin/Release/net10.0/AMI.png")
         vault = root / "vault"
         vault.mkdir(mode=0o700)
         isolated = dict(HOME=str(vault), CFFIXED_USER_HOME=str(vault), TMPDIR=str(vault) + "/",
@@ -204,7 +206,7 @@ def main():
                        timeout=130, check=True)
         subprocess.run([sys.executable, "-B", ROOT / "tests/check_sber.py", dll], cwd=ROOT,
                        timeout=100, check=True)
-        for check in ("check_limits.py", "check_quota.py"):
+        for check in ("check_limits.py", "check_quota.py", "check_dashboard.py"):
             subprocess.run([sys.executable, "-B", ROOT / "tests" / check, dll], cwd=ROOT,
                            timeout=120, check=True)
         binary = build(root / "AMI.app")

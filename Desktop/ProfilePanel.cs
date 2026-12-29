@@ -21,6 +21,28 @@ internal sealed class ProfilePanel : StackPanel {
     private string? plan;
     private string? address;
 
+    public event Action? Applied;
+
+    public string Describe() {
+        LocalAddress? current = CurrentAddress();
+        if (current is null) {
+            return "Проверка профилей доступна после запуска службы.";
+        }
+        var inspector = new CodexProfileAdapter(current, CodexClientInstallation.HomeDirectory());
+        return $"Codex Desktop · {State(CodexProfileKind.Desktop)}\nCodex CLI · {State(CodexProfileKind.Cli)}";
+
+        string State(CodexProfileKind kind) {
+            return inspector.Status(kind).Code switch {
+                "connected" => "профиль настроен",
+                "not_connected" => "подключение не добавлено",
+                "update_required" => "нужно обновить адрес",
+                "client_missing" => "клиент не найден",
+                "conflict" => "конфликт настроек",
+                _ => "проверьте доступ и формат профиля"
+            };
+        }
+    }
+
     public ProfilePanel(Func<ServiceStatus> status) {
         this.status = status;
         Spacing = 10;
@@ -87,7 +109,7 @@ internal sealed class ProfilePanel : StackPanel {
         string file = kind == CodexProfileKind.Desktop ? "config.toml" : "ami.config.toml";
         string action = result.Changes.Contains("update_provider") ? "Обновить адрес AMI" : "Добавить подключение AMI";
         string selection = result.Changes.Contains("initial_selection")
-            ? "В новом профиле будет выбрана GigaChat 4 708B без дополнительного усилия."
+            ? "В новом профиле будет выбрана GigaChat 4 708B через Cloud.ru без дополнительного усилия."
             : "Текущий выбор модели сохранится.";
         description.Text = $"{action} в {file}. {selection}";
         plan = result.PlanId;
@@ -101,6 +123,7 @@ internal sealed class ProfilePanel : StackPanel {
         }
         CodexProfileResult result = adapter.Apply(selected, plan);
         ShowResult(result.Code);
+        Applied?.Invoke();
     }
 
     private void ShowResult(string code) {

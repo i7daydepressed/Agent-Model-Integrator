@@ -26,6 +26,8 @@ internal sealed class SearchBindings(ConnectionRegistry registry, TimeProvider c
         mcpChannels.Add(mcp, client);
     }
 
+    internal bool HasClient => mcpChannels.Count > 0;
+
     public bool IsBound(string? channel) => channel is not null && mcpChannels.ContainsKey(channel);
 
     private void Forget(Guid client, string? thread) {

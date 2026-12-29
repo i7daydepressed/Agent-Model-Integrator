@@ -1,3 +1,4 @@
+using Ami.Dto;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -50,7 +51,7 @@ internal sealed class ServiceClient : IDisposable {
             }
         }
 
-        return RefreshAsync(existing);
+        return RequestAsync("dashboard");
     }
 
     private void StartLocked() {
@@ -95,22 +96,59 @@ internal sealed class ServiceClient : IDisposable {
         }
     }
 
-    private async Task RefreshAsync(ServiceSession run) {
-        Task reply;
+    // одна команда за раз, только ответ с ее номером подтверждает изменение
+    public async Task<bool> RequestAsync(string command, bool background = false) {
+        ServiceSession? run;
         lock (gate) {
-            if (session != run || run.StopInProgress || run.StopRequested) {
+            run = session;
+            if (run is null || !run.ReadySeen || run.StopRequested || disposed) {
+                return false;
+            }
+        }
+        if (!await run.CommandGate.WaitAsync(background ? 0 : Timeout.Infinite).ConfigureAwait(false)) {
+            return false;
+        }
+        var pending = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string id = Guid.NewGuid().ToString("N");
+        try {
+            lock (gate) {
+                if (session != run || run.StopRequested || disposed) {
+                    return false;
+                }
+                run.RequestId = id;
+                run.Pending = pending;
+                run.Reloading = command == "reload";
+            }
+            using var timeout = new CancellationTokenSource(command == "reload" ? TimeSpan.FromSeconds(15) : StatusDelay);
+            await SendAsync(run, id + ":" + command, timeout.Token).ConfigureAwait(false);
+            return await pending.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+        } catch (Exception error) when (error is IOException or InvalidOperationException or OperationCanceledException) {
+            ConnectionUnavailable(run);
+            return false;
+        } finally {
+            lock (gate) {
+                run.RequestId = null;
+                run.Pending = null;
+                run.Reloading = false;
+            }
+            run.CommandGate.Release();
+        }
+    }
+
+    public async Task CancelReloadAsync() {
+        ServiceSession? run;
+        string? id;
+        lock (gate) {
+            run = session;
+            if (run is null || !run.Reloading || run.StopRequested) {
                 return;
             }
-            reply = run.Reply.Task;
+            id = run.RequestId;
         }
-
-        using var timeout = new CancellationTokenSource(StatusDelay);
         try {
-            await SendAsync(run, "access", timeout.Token).ConfigureAwait(false);
-            await reply.WaitAsync(timeout.Token).ConfigureAwait(false);
-        } catch (OperationCanceledException) {
-            ConnectionUnavailable(run);
-        } catch (Exception error) when (error is IOException or InvalidOperationException) {
+            using var timeout = new CancellationTokenSource(StatusDelay);
+            await SendAsync(run, "cancel-" + id, timeout.Token).ConfigureAwait(false);
+        } catch (Exception error) when (error is IOException or InvalidOperationException or OperationCanceledException) {
             ConnectionUnavailable(run);
         }
     }
@@ -130,6 +168,7 @@ internal sealed class ServiceClient : IDisposable {
             }
 
             run.StopRequested = true;
+            run.Pending?.TrySetResult(false);
             run.StopInProgress = true;
             SetStatusLocked(new(ServiceState.Stopping));
         }
@@ -193,7 +232,7 @@ internal sealed class ServiceClient : IDisposable {
                         line.Clear();
                         dropped = false;
                     } else if (!dropped) {
-                        if (line.Length == MaxStatusLength) {
+                        if (line.Length == DashboardSnapshot.MaxFrame) {
                             line.Clear();
                             dropped = true;
                         } else {
@@ -254,7 +293,7 @@ internal sealed class ServiceClient : IDisposable {
             }
 
             run.Completion.TrySetResult();
-            run.Reply.TrySetResult();
+            run.Pending?.TrySetResult(false);
         }
 
         run.Process.Dispose();
@@ -277,6 +316,10 @@ internal sealed class ServiceClient : IDisposable {
                 return;
             }
 
+            if (line.Length > MaxStatusLength && !root.TryGetProperty("dashboard", out _)) {
+                InvalidStatus(run);
+                return;
+            }
             lock (gate) {
                 if (session != run) {
                     return;
@@ -305,9 +348,6 @@ internal sealed class ServiceClient : IDisposable {
                         }
                     }
                 }
-
-                run.Reply.TrySetResult();
-                run.Reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
             }
         } catch (JsonException) {
             InvalidStatus(run);
@@ -330,14 +370,29 @@ internal sealed class ServiceClient : IDisposable {
             return;
         }
 
+        DashboardSnapshot? snapshot = null;
+        if (run.ReadySeen) {
+            if (!TryGetString(root, "requestId", out string? id) || id is null || id != run.RequestId ||
+                run.Pending is null || run.Pending.Task.IsCompleted) {
+                return;
+            }
+            if (!root.TryGetProperty("dashboard", out JsonElement data)) {
+                MarkInvalidLocked(run);
+                return;
+            }
+            snapshot = data.Deserialize<DashboardSnapshot>(JsonSerializerOptions.Web);
+            if (snapshot is null || !snapshot.IsValid()) {
+                MarkInvalidLocked(run);
+                return;
+            }
+        }
         bool configured = field.GetBoolean();
         run.Instance = instance;
         run.ReadySeen = true;
         run.Refusal = null;
         if (!run.StopRequested) {
-            bool verified = configured && root.TryGetProperty("verified", out JsonElement access) &&
-                access.ValueKind == JsonValueKind.True;
-            SetStatusLocked(new(ServiceState.Ready, version, configured, verified));
+            SetStatusLocked(new(ServiceState.Ready, version, configured, snapshot));
+            run.Pending?.TrySetResult(snapshot?.Outcome == "ok");
         }
     }
 
@@ -363,6 +418,7 @@ internal sealed class ServiceClient : IDisposable {
     }
 
     private void MarkInvalidLocked(ServiceSession run) {
+        run.Pending?.TrySetResult(false);
         if (session == run && !run.StopRequested && run.Refusal is null) {
             SetStatusLocked(new(run.ReadySeen ? ServiceState.Lost : ServiceState.StateError));
         }

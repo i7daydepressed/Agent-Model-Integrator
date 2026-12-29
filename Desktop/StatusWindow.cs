@@ -1,41 +1,71 @@
+using Ami.Dto;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using static Ami.Desktop.DashboardStyle;
 
 namespace Ami.Desktop;
 
 internal sealed class StatusWindow : Window {
-    private static readonly IBrush Ink = Brush.Parse("#18273B");
-    private static readonly IBrush Muted = Brush.Parse("#52647A");
-    private readonly TextBlock status = new() {
-        FontSize = 19,
-        FontWeight = FontWeight.SemiBold,
-        Foreground = Ink,
-        TextWrapping = TextWrapping.Wrap
-    };
-    private readonly TextBlock detail = new() {
-        Foreground = Muted,
-        FontSize = 14,
-        TextWrapping = TextWrapping.Wrap
-    };
-    private readonly Button refresh = new() { Content = "Проверить состояние", Padding = new Thickness(14, 8) };
-    private readonly Button exit = new() { Content = "Выйти из AMI", Padding = new Thickness(14, 8) };
-
+    private readonly Button refresh;
+    private readonly Button exit;
+    private readonly Button reload;
+    private readonly Button cancel;
+    private readonly Button[] sections;
+    private readonly TextBlock state = Label("", 14, Ink, true);
+    private readonly TextBlock version = Label("", 12, Muted);
+    private readonly TextBlock title = Label("", 25, Ink, true);
+    private readonly TextBlock detail = Label("", 14, Muted);
+    private readonly TextBlock notice = Label("", 13, Warning);
+    private readonly TextBlock profileState = Label("", 14, Ink, true);
+    private readonly StackPanel keys = new() { Spacing = 12 };
+    private readonly ScrollViewer scroll = new();
     private readonly ProfilePanel profiles;
-
+    private readonly DashboardPanel dashboard;
+    private readonly Control[] pages;
+    private readonly ServiceClient service;
+    private int section;
+    private bool working;
+    private bool loading;
+    private ServiceStatus? previous;
     public bool AllowClose { get; set; }
 
-    public StatusWindow(WindowIcon icon, Action check, Action quit, Func<ServiceStatus> current) {
-        profiles = new ProfilePanel(current);
+    public StatusWindow(WindowIcon icon, ServiceClient service, Action check, Action quit) {
+        this.service = service;
+        profiles = new ProfilePanel(() => service.Status);
+        profiles.Applied += UpdateProfiles;
+        dashboard = new DashboardPanel(command => _ = ChangeAsync(command));
         Title = "Agent Model Integrator";
         Icon = icon;
-        Width = 510;
-        SizeToContent = SizeToContent.Height;
-        CanResize = false;
-        Background = Brush.Parse("#F1F4F8");
-        refresh.Click += (_, _) => check();
-        exit.Click += (_, _) => quit();
+        Width = 900;
+        Height = 696;
+        MinWidth = 758;
+        MinHeight = 500;
+        Background = DashboardStyle.Canvas;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        refresh = ActionButton("Проверить состояние", check);
+        exit = ActionButton("Выйти из AMI", quit);
+        reload = ActionButton("Обновить каталог", () => _ = ChangeAsync("reload"));
+        reload.Classes.Add("accent");
+        cancel = ActionButton("Отменить загрузку", () => _ = service.CancelReloadAsync());
+        sections = [
+            Navigation("Подключения", 0, "M3 4H17V10H3Z M3 14H17V20H3Z M6 7H8 M6 17H8"),
+            Navigation("Профили Codex", 1, "M7 6L2 12L7 18 M15 6L20 12L15 18 M13 4L9 20"),
+            Navigation("Ключи", 2, "M9 11A6.5 6.5 0 1 1 13 15L11 17H8V20H5V22H2V18Z M17 7A1 1 0 1 1 15 7A1 1 0 1 1 17 7Z")
+        ];
+        var profilePage = new StackPanel {
+            Spacing = 16,
+            Children = {
+                Card(profileState),
+                Card(profiles),
+                Label("AMI меняет профиль только после подтверждения. Уже открытый клиент может прочитать " +
+                    "новые настройки после перезапуска. Выбор модели остаётся в чате.", 13, Muted)
+            }
+        };
+        pages = [dashboard, profilePage, keys];
+        Content = LayoutRoot();
         Closing += (_, args) => {
             if (!AllowClose) {
                 args.Cancel = true;
@@ -43,82 +73,226 @@ internal sealed class StatusWindow : Window {
                 Hide();
             }
         };
+        Select(0);
+    }
 
-        Content = new StackPanel {
-            Margin = new Thickness(22),
-            Spacing = 14,
+    private Button Navigation(string name, int index, string path) {
+        Button button = ActionButton(name, () => Select(index));
+        var glyph = new Avalonia.Controls.Shapes.Path {
+            Data = StreamGeometry.Parse(path),
+            Width = 23,
+            Height = 24,
+            Stroke = Ink,
+            StrokeThickness = 1.5
+        };
+        button.Content = new StackPanel {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            Children = { glyph, Label(name, 14, Ink, true) }
+        };
+        button.HorizontalAlignment = HorizontalAlignment.Stretch;
+        button.HorizontalContentAlignment = HorizontalAlignment.Left;
+        button.BorderThickness = new Thickness(0);
+        return button;
+    }
+
+    private Control LayoutRoot() {
+        var logo = new Image {
+            Source = new Bitmap(Path.Combine(DesktopPaths.ResourcesDirectory, "AMI.png")),
+            Width = 40,
+            Height = 40
+        };
+        var brand = new StackPanel {
+            Margin = new Thickness(9, 4, 0, 25),
+            Orientation = Orientation.Horizontal,
+            Spacing = 12,
             Children = {
-                new TextBlock { Text = "Agent Model Integrator", FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = Ink },
-                new Border {
-                    Background = Brushes.White,
-                    CornerRadius = new CornerRadius(10),
-                    Padding = new Thickness(14),
-                    Child = new StackPanel { Spacing = 7, Children = { status, detail } }
-                },
-                new Border {
-                    Background = Brushes.White,
-                    CornerRadius = new CornerRadius(10),
-                    Padding = new Thickness(14),
-                    Child = profiles
-                },
-                new StackPanel {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 8,
-                    HorizontalAlignment = HorizontalAlignment.Right,
-                    Children = { refresh, exit }
-                }
+                new Border { Child = logo, ClipToBounds = true, CornerRadius = new CornerRadius(9) },
+                Label("AMI", 23, Ink, true)
             }
         };
+        var navigation = new StackPanel { Spacing = 5, Children = { brand } };
+        foreach (Button button in sections) {
+            navigation.Children.Add(button);
+        }
+        var actions = new StackPanel {
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Spacing = 8,
+            Children = {
+                new Border { Height = 1, Background = Line, Margin = new Thickness(0, 0, 0, 6) },
+                state, version, refresh, exit
+            }
+        };
+        refresh.HorizontalAlignment = exit.HorizontalAlignment = HorizontalAlignment.Stretch;
+        var sidebar = new Border {
+            Background = Brushes.White,
+            BorderBrush = Line,
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Padding = new Thickness(15, 22, 15, 18),
+            Child = new Grid { Children = { navigation, actions } }
+        };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Children = { reload, cancel } };
+        var header = new StackPanel {
+            Spacing = 10,
+            Margin = new Thickness(0, 0, 0, 18),
+            Children = { Pair(title, buttons), detail, notice }
+        };
+        DockPanel.SetDock(header, Dock.Top);
+        var main = new DockPanel {
+            Margin = new Thickness(25, 26, 23, 20),
+            Children = { header, scroll }
+        };
+        Grid.SetColumn(main, 1);
+        return new Grid {
+            ColumnDefinitions = new ColumnDefinitions("216,*"),
+            Children = { sidebar, main }
+        };
+    }
+
+    public void OpenKeys() => Select(2);
+
+    private void Select(int index) {
+        if (index != section) {
+            profiles.Reset();
+        }
+        if (index != section && !working) {
+            notice.Text = "";
+        }
+        section = index;
+        detail.Text = Description(service.Status);
+        for (int i = 0; i < sections.Length; i++) {
+            sections[i].Background = i == index ? Selected : Brushes.Transparent;
+        }
+        title.Text = index switch { 1 => "Профили Codex", 2 => "Ключи", _ => "Подключения" };
+        scroll.Content = pages[index];
+        scroll.Offset = Vector.Zero;
+        if (section == 1) {
+            UpdateProfiles();
+        } else if (section == 2) {
+            UpdateKeys(service.Status.Dashboard);
+        }
+        UpdateActions();
+    }
+
+    public void RefreshProfiles() {
+        if (section == 1) {
+            UpdateProfiles();
+        }
+    }
+
+    private void UpdateProfiles() {
+        profileState.Text = profiles.Describe();
+    }
+
+    private void UpdateActions() {
+        bool ready = service.Status.State == ServiceState.Ready;
+        reload.IsVisible = section == 0 && ready && !loading;
+        reload.IsEnabled = !working && service.Status.Configured == true;
+        cancel.IsVisible = loading;
+        dashboard.IsEnabled = ready && !working;
+        refresh.IsEnabled = !working && service.Status.State is not (ServiceState.Stopping or ServiceState.StopTimeout);
+        notice.IsVisible = !string.IsNullOrEmpty(notice.Text);
+    }
+
+    private async Task ChangeAsync(string command) {
+        if (working || service.Status.State != ServiceState.Ready) {
+            return;
+        }
+        working = true;
+        loading = command == "reload";
+        notice.Text = loading ? "Запрашиваем списки моделей у подключённых провайдеров…" : "";
+        UpdateActions();
+        bool success = await service.RequestAsync(command);
+        working = loading = false;
+        UpdateStatus(service.Status, service.HasSession);
+        notice.Text = service.Status.Dashboard?.Outcome switch {
+            "stale" => "Список изменился. Проверьте модель и повторите действие.",
+            "cancelled" => "Обновление отменено.",
+            "failed" => "Изменение не сохранено. Проверьте доступ к настройкам и повторите действие.",
+            _ when !success => "Нет подтверждения от службы. Проверьте состояние перед повтором.",
+            _ => ""
+        };
+        if (command.StartsWith("dashboard-", StringComparison.Ordinal)) {
+            scroll.Offset = Vector.Zero;
+        }
+        UpdateActions();
     }
 
     public void UpdateStatus(ServiceStatus current, bool hasSession) {
-        status.Text = current.State switch {
+        state.Text = current.State switch {
             ServiceState.Starting => "Запуск службы",
-            ServiceState.SlowStart => "Служба еще запускается",
+            ServiceState.SlowStart => "Ожидание запуска",
             ServiceState.Ready => "Служба работает",
             ServiceState.Occupied => "Порт занят",
-            ServiceState.AlreadyRunning => "Другой экземпляр AMI работает",
-            ServiceState.Failed => "Не удалось запустить службу",
-            ServiceState.StateError => "Не удалось узнать состояние службы",
-            ServiceState.Unsupported => "Запуск недоступен на этой системе",
-            ServiceState.Lost => "Связь со службой потеряна",
-            ServiceState.Stopping => "Завершение службы",
-            ServiceState.StopTimeout => "Остановка пока не подтверждена",
+            ServiceState.AlreadyRunning => "AMI уже запущен",
+            ServiceState.Failed => "Ошибка запуска",
+            ServiceState.StateError => "Ошибка настроек",
+            ServiceState.Unsupported => "Запуск недоступен",
+            ServiceState.Lost => "Связь потеряна",
+            ServiceState.Stopping => "Остановка службы",
+            ServiceState.StopTimeout => "Остановка не подтверждена",
             _ => "Служба остановлена"
         };
-
-        detail.Text = current.State switch {
-            ServiceState.Ready => ReadyDetail(current),
-            ServiceState.Starting => "Ожидается ответ от запущенного экземпляра.",
-            ServiceState.SlowStart => "Подождите или проверьте состояние еще раз.",
-            ServiceState.Occupied => "Освободите выбранный порт для повторного запуска.",
-            ServiceState.AlreadyRunning => "Выберите «Выйти из AMI» в меню другого экземпляра.",
-            ServiceState.Lost => "Состояние и версия службы неизвестны.",
-            ServiceState.Stopping => "Ожидается фактическое завершение процесса.",
-            ServiceState.StopTimeout => "Повторите выход. Пока процесс не завершится, AMI останется открытым.",
-            _ => "Проверьте состояние перед новым запуском."
-        };
-
-        profiles.Update(current.State == ServiceState.Ready);
-        refresh.IsEnabled = current.State is not (ServiceState.Stopping or ServiceState.StopTimeout);
-        refresh.Content = hasSession ? "Проверить состояние" : "Повторить запуск";
+        bool ready = current.State == ServiceState.Ready;
+        state.Foreground = ready ? Accent : Ink;
+        version.Text = ready ? $"Версия службы {current.Version?.Split('+', 2)[0]}" : "Версия неизвестна";
+        if (previous?.State != current.State) {
+            notice.Text = "";
+        }
+        profiles.Update(ready);
+        if (section == 1 && previous?.State != current.State) {
+            UpdateProfiles();
+        }
+        detail.Text = Description(current);
+        dashboard.ShowSnapshot(current.Dashboard);
+        if (section == 2) {
+            UpdateKeys(current.Dashboard);
+        }
+        previous = current;
+        refresh.Content = hasSession ? "Проверить состояние" : "Запустить службу";
         exit.IsEnabled = current.State != ServiceState.Stopping;
         exit.Content = current.State == ServiceState.StopTimeout ? "Повторить выход" : "Выйти из AMI";
+        UpdateActions();
     }
 
-    private static string ReadyDetail(ServiceStatus current) {
-        string version = current.Version?.Split('+', 2)[0] ?? "";
-        if (version.Length > 24) {
-            version = version[..21] + "…";
+    private void UpdateKeys(DashboardSnapshot? snapshot) {
+        keys.Children.Clear();
+        if (snapshot is null or { Outcome: "unavailable" }) {
+            keys.Children.Add(Label("Состояние ключей неизвестно.", 14, Muted));
+            return;
         }
-        string message = $"Версия службы {version}.";
-        if (current.Configured == false) {
-            message += " Модель пока не подключена.";
-        } else if (current.Verified) {
-            message += " Получен ответ GigaChat 4 708B через Cloud.ru.";
-        } else {
-            message += " Подключение настроено. Ответ модели пока не подтверждён.";
+        foreach (DashboardProvider item in snapshot.Providers) {
+            string key = item.Status switch {
+                "no_key" => "Не настроен",
+                "access_denied" => "Проверьте доступ",
+                _ when item.KeyRejected => "Ключ отклонён",
+                _ => "Настроен"
+            };
+            keys.Children.Add(Card(Pair(Label(item.Name, 16, Ink, true), Label(key, 14, Muted))));
         }
-        return message;
+        keys.Children.Add(Label("Значения ключей здесь не отображаются. В этой сборке пока нельзя добавить " +
+            "или заменить ключ в AMI.", 14, Muted));
+    }
+
+    private string Description(ServiceStatus current) {
+        if (current.State == ServiceState.Ready) {
+            return section switch {
+                1 => "Проверьте, записано ли подключение AMI для каждого клиента.",
+                2 => "Состояние подключения к системному хранилищу macOS.",
+                _ when current.Configured == false => "Пока нет подключений. Для работы нужен ключ выбранного провайдера.",
+                _ => "Модель выбирайте в чате. Галочка разрешает этой модели отправлять поисковые запросы сервису Exa до отзыва разрешения."
+            };
+        }
+        return current.State switch {
+            ServiceState.Starting or ServiceState.SlowStart => "Ждём ответа от службы. Если запуск затянулся, проверьте состояние.",
+            ServiceState.Occupied => "Освободите порт и повторите запуск.",
+            ServiceState.AlreadyRunning => "Выберите «Выйти из AMI» в меню другого экземпляра.",
+            ServiceState.Lost => "Проверьте состояние службы. Если она завершилась, запустите её снова.",
+            ServiceState.Stopping => "Ждём завершения процесса.",
+            ServiceState.StopTimeout => "Повторите выход. Пока процесс не завершится, AMI останется открытым.",
+            ServiceState.Unsupported => "Для запуска нужна поддерживаемая версия macOS.",
+            ServiceState.StateError => "Проверьте доступ к папке настроек AMI.",
+            _ => "Запустите службу из меню слева. Если ошибка повторится, проверьте установку приложения."
+        };
     }
 }

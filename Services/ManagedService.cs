@@ -52,7 +52,7 @@ internal static class ManagedService {
                 channel = new ServiceChannel(
                     () => connection?.Configured ?? service is not null,
                     () => connection?.Registry.AccessVerified(firstModel) == true,
-                    HandleAsync);
+                    HandleAsync, connection is null ? null : new DashboardService(connection));
 
                 async Task<bool> HandleAsync(string name, CancellationToken cancellation) {
                     if (connection is not null && name == "refresh") {

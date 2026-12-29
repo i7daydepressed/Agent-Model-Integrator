@@ -13,6 +13,7 @@ internal sealed class DesktopShell {
     private readonly NativeMenuItem openItem;
     private readonly NativeMenuItem quitItem;
     private readonly TrayIcon tray;
+    private readonly DispatcherTimer updates = new() { Interval = TimeSpan.FromSeconds(4) };
     private bool exiting;
     private bool allowShutdown;
 
@@ -23,11 +24,25 @@ internal sealed class DesktopShell {
 
         string iconPath = Path.Combine(DesktopPaths.ResourcesDirectory, "AMI.png");
         var icon = new WindowIcon(iconPath);
-        window = new StatusWindow(icon, Refresh, RequestExit, () => service.Status);
+        window = new StatusWindow(icon, service, Refresh, RequestExit);
+        updates.Tick += (_, _) => {
+            if (!exiting && window.IsVisible && service.Status.State == ServiceState.Ready) {
+                _ = service.RequestAsync("dashboard", background: true);
+            }
+        };
+        window.Opened += (_, _) => updates.Start();
+        window.Closed += (_, _) => updates.Stop();
         openItem = new NativeMenuItem("Открыть AMI") { Command = new MenuCommand(OpenWindow) };
         quitItem = new NativeMenuItem("Выйти из AMI") { Command = new MenuCommand(RequestExit) };
         var menu = new NativeMenu();
         menu.Items.Add(openItem);
+        var keys = new NativeMenuItem("Ключи") {
+            Command = new MenuCommand(() => {
+                OpenWindow();
+                window.OpenKeys();
+            })
+        };
+        menu.Items.Add(keys);
         menu.Items.Add(quitItem);
         tray = new TrayIcon { Icon = icon, ToolTipText = "Agent Model Integrator", Menu = menu, IsVisible = true };
         MacOSProperties.SetIsTemplateIcon(tray, true);
@@ -41,13 +56,19 @@ internal sealed class DesktopShell {
             }
         };
         desktop.Exit += (_, _) => {
+            updates.Stop();
             service.Dispose();
             tray.Dispose();
         };
 
         service.Changed += changed => {
-            reporter.Write(changed.CheckName);
+            if (changed.Dashboard is null) {
+                reporter.Write(changed.CheckName);
+            }
             Dispatcher.UIThread.Post(UpdateWindow);
+            if (changed is { State: ServiceState.Ready, Dashboard: null }) {
+                _ = service.RequestAsync("dashboard", background: true);
+            }
         };
         service.SessionEnded += () => Dispatcher.UIThread.Post(UpdateWindow);
 
@@ -71,6 +92,7 @@ internal sealed class DesktopShell {
 
     private void Refresh() {
         if (!exiting) {
+            window.RefreshProfiles();
             _ = service.StartOrStatusAsync();
         }
     }

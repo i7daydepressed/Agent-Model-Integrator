@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def publish(project, output):
     subprocess.run([
         "dotnet", "publish", project, "-c", "Release", "-r", "osx-arm64",
+        "-p:InformationalVersion=0.2.0-dev.025", "-p:IncludeSourceRevisionInInformationalVersion=false",
         "--self-contained", "true", "--nologo", "-p:DebugType=None", "-p:PublishSingleFile=true", "-o", output,
     ], cwd=ROOT, check=True)
 
@@ -40,7 +41,7 @@ def build(output):
                         ROOT / "docs/AMI-monochrome-v3.svg", "--out", icon], check=True)
         info = dict(CFBundleExecutable="ami-desktop", CFBundleIconFile=icon.name,
                     CFBundleName="Agent Model Integrator", CFBundleIdentifier="local.ami.desktop",
-                    CFBundlePackageType="APPL", CFBundleVersion="23", LSUIElement=True,
+                    CFBundlePackageType="APPL", CFBundleVersion="25", LSUIElement=True,
                     NSHighResolutionCapable=True)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         # Локальная подпись для проверки сборки на своём Mac.
