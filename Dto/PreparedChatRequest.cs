@@ -10,4 +10,5 @@ internal sealed record PreparedChatRequest(
     string? SelectedTool,
     bool AllowParallelCalls,
     CacheConvention CacheConvention,
-    bool WebSearchUnavailable);
+    bool WebSearchUnavailable,
+    string? ExpectedModel = null);

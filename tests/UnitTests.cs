@@ -47,6 +47,7 @@ internal static class UnitTests {
         ProviderVaultTests.Run();
         ConnectionTests.Run();
         await ModelCatalogTests.RunAsync();
+        SberTests.Run();
         CheckUsage();
         CheckRequestMapping();
         CheckExternalMessages();
@@ -735,11 +736,12 @@ internal static class UnitTests {
         string delta = """{"choices":[{"index":0,"delta":{"content":"ответ"}}]}""";
         string finish = """{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""";
         foreach (CacheConvention convention in Enum.GetValues<CacheConvention>()) {
-            int input = convention == CacheConvention.IncludedInInputAndTotal ? 27 : 20;
+            int cached = convention == CacheConvention.Unconfirmed ? 0 : 7;
+            int input = convention == CacheConvention.IncludedInInputAndTotal ? 27 : 27 - cached;
             int total = convention == CacheConvention.SeparateFromInputAndTotal ? 23 : 30;
             var usage = new JsonObject {
                 ["prompt_tokens"] = input,
-                ["prompt_tokens_details"] = new JsonObject { ["cached_tokens"] = 7 },
+                ["prompt_tokens_details"] = new JsonObject { ["cached_tokens"] = cached },
                 ["completion_tokens"] = 3,
                 ["completion_tokens_details"] = new JsonObject { ["reasoning_tokens"] = 2 },
                 ["total_tokens"] = total
@@ -771,7 +773,7 @@ internal static class UnitTests {
                 JsonNode stats = snapshot["usage"]!;
                 Require((int)stats["output_tokens_details"]!["reasoning_tokens"]! == 2, "already counted");
                 Require((int)stats["input_tokens"]! == 27 && (int)stats["output_tokens"]! == 3 &&
-                        (int)stats["total_tokens"]! == 30 && (int)stats["input_tokens_details"]!["cached_tokens"]! == 7,
+                        (int)stats["total_tokens"]! == 30 && (int)stats["input_tokens_details"]!["cached_tokens"]! == cached,
                         "client usage " + convention);
             }
         }

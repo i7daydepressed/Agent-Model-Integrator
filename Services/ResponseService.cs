@@ -56,7 +56,8 @@ internal sealed class ResponseService : IDisposable {
         var identity = new ModelIdentity(route.Selection.ProviderId, route.Selection.ModelId);
         SearchContext? turn = connection.Searches.Begin(headers, alias, identity);
         var options = new ChatAdapterOptions(alias, route.Model.Id, route.Model.CacheConvention,
-            route.Selection.Effort, route.Model.SupportsTools);
+            route.Selection.Effort, route.Model.SupportsTools, route.Provider.Protocol);
+        bool keyRejected = false;
         bool sent = false;
         bool success = false;
         try {
@@ -68,10 +69,11 @@ internal sealed class ResponseService : IDisposable {
 
             GatewayError? error = await ExecuteAsync(request, response, options, route.Provider.Places, Send,
                 turn, cancellation, interrupted, completed => success = completed);
+            keyRejected = error?.Status == 401;
             return error;
         } finally {
             if (sent) {
-                connection.Registry.RecordProbe(identity, route.Revision, success);
+                connection.Registry.RecordProbe(identity, route.Revision, success, keyRejected);
             }
         }
     }

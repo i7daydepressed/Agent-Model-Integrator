@@ -18,23 +18,29 @@ internal sealed class ChatStream(
     private readonly string messageId = "msg_" + Guid.NewGuid().ToString("N");
     private readonly StringBuilder text = new();
     private readonly Dictionary<int, FunctionParts> calls = new();
+    private string? completionId;
+    private string? returnedModel;
     private string? finish;
     private ClientUsage? usage;
     private int outputBytes;
 
-    public async Task ReadAsync(Stream source, CancellationToken cancellation) {
+    public async Task<bool> ReadAsync(Stream source, CancellationToken cancellation) {
         await foreach (string data in ServerEvents.ReadAsync(source, cancellation)) {
             if (data == "[DONE]") {
                 await CompleteAsync(cancellation);
-                return;
+                return finish != "length";
             }
 
             JsonObject frame = JsonInput.ParseObject(data, cancellation);
             await ReadFrameAsync(frame, cancellation);
         }
+        throw UpstreamError();
     }
 
     private async Task ReadFrameAsync(JsonObject frame, CancellationToken cancellation) {
+        if (request.ExpectedModel is string expected) {
+            CheckIdentity(frame, expected);
+        }
         if (frame["error"] is not null) {
             throw UpstreamError();
         }
@@ -73,12 +79,44 @@ internal sealed class ChatStream(
         }
     }
 
+    // в событии статистики могут отсутствовать оба поля
+    private void CheckIdentity(JsonObject frame, string expected) {
+        if (frame["id"] is JsonNode id) {
+            string value = id.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(value) || value.Length > 256 || (completionId is not null && value != completionId)) {
+                throw UpstreamError();
+            }
+            completionId = value;
+        }
+        if (frame["model"] is not JsonNode model) {
+            return;
+        }
+        string name = model.GetValue<string>();
+        if (returnedModel is not null && returnedModel != name) {
+            throw UpstreamError();
+        }
+        if (name != expected) {
+            // AI Studio может уточнить версию после идентификатора модели
+            if (!name.StartsWith(expected + ":", StringComparison.Ordinal) || name.Length > 320) {
+                throw UpstreamError();
+            }
+            string suffix = name[(expected.Length + 1)..];
+            if (suffix.Split('.').Any(part => part.Length == 0 || !part.All(char.IsAsciiDigit))) {
+                throw UpstreamError();
+            }
+        }
+        returnedModel = name;
+    }
+
     private ClientUsage NormalizeUsage(JsonNode usageFrame) {
         long input = ReadCounter(usageFrame, "prompt_tokens");
         long output = ReadCounter(usageFrame, "completion_tokens");
         long total = ReadCounter(usageFrame, "total_tokens");
         long cached = usageFrame["prompt_tokens_details"]?["cached_tokens"]?.GetValue<long>() ?? 0;
         long? reasoning = usageFrame["completion_tokens_details"]?["reasoning_tokens"]?.GetValue<long>();
+        if (cached > 0 && request.CacheConvention == CacheConvention.Unconfirmed) {
+            throw ProviderReplyException.UnknownCache();
+        }
         var providerUsage = new ProviderUsage(input, cached, output, total, reasoning);
         try {
             return TokenAccountingService.Normalize(providerUsage, request.CacheConvention);

@@ -11,7 +11,7 @@ internal sealed class ChatRequestMapper(
     ChatAdapterOptions options,
     CancellationToken cancellation) {
     private const int MaximumToolsBytes = 256 * 1024;
-    private const int MaximumBodyBytes = 12 * 1024 * 1024;
+    private readonly ChatProtocol protocol = options.Protocol ?? ChatProtocol.Default;
     private const string SearchName = "tool_search";
 
     private static readonly HashSet<string> AdapterFields = new(StringComparer.Ordinal) {
@@ -133,6 +133,9 @@ internal sealed class ChatRequestMapper(
         if (definitions.Count != 0) {
             var functions = new JsonArray(definitions.Values.ToArray());
             chat["tools"] = functions;
+            if (!allowParallelCalls && protocol.SendParallelRestriction) {
+                chat["parallel_tool_calls"] = false;
+            }
             chat["tool_choice"] = selectedTool is null
                 ? JsonValue.Create(choice)
                 : new JsonObject {
@@ -141,13 +144,14 @@ internal sealed class ChatRequestMapper(
                 };
         }
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(chat, ChatJson.Options);
-        if (payload.Length > MaximumBodyBytes) {
+        if (payload.Length > protocol.MaximumBodyBytes) {
             throw new RequestValidationException("request_too_large");
         }
 
         cancellation.ThrowIfCancellationRequested();
         return new PreparedChatRequest(payload, streaming, options.Alias, names, reservedIds, choice, selectedTool,
-            allowParallelCalls, options.CacheConvention, webSearchUnavailable);
+            allowParallelCalls, options.CacheConvention, webSearchUnavailable,
+            protocol.CheckResponseIdentity ? options.ProviderModel : null);
     }
 
     private static void ValidateClientOptions(JsonObject input) {
@@ -316,7 +320,11 @@ internal sealed class ChatRequestMapper(
         historicalNames.TryAdd(wireName, original);
         if (activeCalls is null) {
             activeCalls = new JsonArray();
-            messages.Add(new JsonObject { ["role"] = "assistant", ["tool_calls"] = activeCalls });
+            var assistant = new JsonObject { ["role"] = "assistant", ["tool_calls"] = activeCalls };
+            if (protocol.RequireCallContent) {
+                assistant["content"] = "";
+            }
+            messages.Add(assistant);
         }
         activeCalls.Add(new JsonObject {
             ["type"] = "function",

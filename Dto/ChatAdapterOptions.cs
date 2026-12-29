@@ -5,4 +5,5 @@ internal sealed record ChatAdapterOptions(
     string ProviderModel,
     CacheConvention CacheConvention,
     string Effort = "none",
-    bool SupportsTools = true);
+    bool SupportsTools = true,
+    ChatProtocol? Protocol = null);

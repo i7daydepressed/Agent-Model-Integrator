@@ -125,9 +125,17 @@ internal sealed class ConnectionRegistry {
         }
     }
 
-    public bool RecordProbe(ModelIdentity model, Guid revision, bool success) {
+    public bool RecordProbe(ModelIdentity model, Guid revision, bool success, bool keyRejected = false) {
         lock (Gate) {
-            if (Revision(model.ProviderId) != revision || !Available(model)) {
+            if (Revision(model.ProviderId) != revision) {
+                return false;
+            }
+            if (keyRejected) {
+                // отказ относится ко всему ключу, но не к его замене или другому подключению
+                verified.RemoveWhere(entry => entry.ProviderId == model.ProviderId);
+                return false;
+            }
+            if (!Available(model)) {
                 return false;
             }
             if (success) {

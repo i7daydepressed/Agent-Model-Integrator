@@ -18,6 +18,7 @@
     <Compile Include="FixtureProvider.cs" />
     <Compile Include="ConnectionFixture.cs" />
     <Compile Include="ModelCatalogTests.cs" />
+    <Compile Include="SberTests.cs" />
     <Compile Include="MemoryVault.cs" />
     <Compile Include="ConnectionTests.cs" />
     <Compile Include="SearchClock.cs" />

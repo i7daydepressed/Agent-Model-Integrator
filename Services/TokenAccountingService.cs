@@ -18,6 +18,7 @@ internal static class TokenAccountingService {
                     fullInput = raw.Input + raw.Cached;
                     expectedProviderTotal = raw.Input + raw.Output;
                     break;
+                case CacheConvention.Unconfirmed when raw.Cached == 0:
                 case CacheConvention.IncludedInInputAndTotal:
                     fullInput = raw.Input;
                     expectedProviderTotal = fullInput + raw.Output;

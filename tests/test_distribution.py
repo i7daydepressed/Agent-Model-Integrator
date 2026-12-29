@@ -55,6 +55,7 @@ class DistributionTests(unittest.TestCase):
             "tests/check_desktop.py",
             "tests/check_connections.py",
             "tests/check_catalog.py",
+            "tests/check_sber.py",
             "tests/probe_catalog_codex.py",
             "tests/check_service.py",
             "tools/connect_codex.py",

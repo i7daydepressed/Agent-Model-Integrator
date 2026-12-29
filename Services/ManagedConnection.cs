@@ -30,7 +30,7 @@ internal sealed class ManagedConnection : IDisposable {
         adapter = new CodexModelCatalogAdapter(settings.Routes);
         selection = new CodexModelSelection(adapter);
         compactAt = GatewaySettings.ReadCompactionLimit();
-        Catalog = new ModelCatalogService(Registry, clients ?? [new CloudModelProvider(settings.Routes)]);
+        Catalog = new ModelCatalogService(Registry, clients ?? [new CloudModelProvider(settings.Routes), new SberAiStudioProvider()]);
         Searches = new SearchBindings(Registry, TimeProvider.System);
     }
 

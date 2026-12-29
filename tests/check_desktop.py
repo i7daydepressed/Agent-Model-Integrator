@@ -202,6 +202,8 @@ def main():
                        timeout=100, check=True)
         subprocess.run([sys.executable, "-B", ROOT / "tests/check_catalog.py", dll], cwd=ROOT,
                        timeout=130, check=True)
+        subprocess.run([sys.executable, "-B", ROOT / "tests/check_sber.py", dll], cwd=ROOT,
+                       timeout=100, check=True)
         binary = build(root / "AMI.app")
         home = root / "home"
         home.mkdir(mode=0o700)

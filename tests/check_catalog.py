@@ -167,7 +167,7 @@ class Catalog:
     def __init__(self, child, port, state, only):
         self.child = child
         self.port = port
-        self.enabled = set(LABELS) if only is None else set(LABELS) & {only}
+        self.enabled = set(LABELS) if only in (None, "studio") else set(LABELS) & {only}
         self.initial = None
         self.command(None)
         self.route = prefix(state)

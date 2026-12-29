@@ -12,10 +12,13 @@ internal sealed class CloudModelProvider : IModelProvider {
     public string DisplayName => "Cloud.ru";
     public ConcurrencyLimiter Places => transport.Places;
 
-    public CloudModelProvider(IReadOnlyList<RouteSettings> routes) {
+    public CloudModelProvider(IReadOnlyList<RouteSettings> routes, ChatCompletionsProvider? client = null) {
+        if (client is not null && client.Id != Id) {
+            throw new InvalidDataException();
+        }
         known = routes.ToDictionary(route => route.ProviderModel, StringComparer.Ordinal);
         var endpoint = new Uri("https://foundation-models.api.cloud.ru/v1/");
-        transport = new ChatCompletionsProvider(Id, DisplayName, endpoint,
+        transport = client ?? new ChatCompletionsProvider(Id, DisplayName, endpoint,
             routes[0].ParallelRequests, routes[0].QueueLength);
     }
 

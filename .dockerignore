@@ -50,3 +50,4 @@ tests/*
 !tests/CatalogFixture.cs
 !tests/FixtureProvider.cs
 !tests/ModelCatalogTests.cs
+!tests/SberTests.cs

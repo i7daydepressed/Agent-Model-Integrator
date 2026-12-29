@@ -18,8 +18,7 @@ internal static class ChatResponseMapper {
         try {
             deadline.ThrowIfCancellationRequested();
             await reply.BeginAsync(deadline);
-            await parser.ReadAsync(upstreamSse, deadline);
-            return true;
+            return await parser.ReadAsync(upstreamSse, deadline);
         } catch (Exception) when (interrupted.IsCancellationRequested) {
             downstream.HttpContext.Abort();
         } catch (ReplyWriteException) {

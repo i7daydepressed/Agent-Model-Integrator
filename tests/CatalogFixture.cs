@@ -11,10 +11,14 @@ internal static class CatalogFixture {
         int cloud = GatewaySettings.NumberFromEnvironment("AMI_TEST_CLOUD", 0, 1024, 65535);
         int sber = GatewaySettings.NumberFromEnvironment("AMI_TEST_SBER", 0, 1024, 65535);
         if (directory is null || !Path.IsPathFullyQualified(directory) || cloud == 0 || sber == 0 ||
-            only is not (null or "cloudru" or "sber" or "none")) {
+            only is not (null or "cloudru" or "sber" or "none" or "studio")) {
             return Task.FromResult(2);
         }
 
+        bool studio = only == "studio";
+        if (studio) {
+            only = null;
+        }
         var settings = new GatewaySettings {
             Routes = GatewaySettings.Load().Routes,
             ActiveRequests = 4,
@@ -28,10 +32,11 @@ internal static class CatalogFixture {
         ManagedConnection Connect() {
             var vault = new MemoryVault();
             var existing = new ConnectionSettingsStore(directory).Load();
-            var clients = new[] {
-                new ChatCompletionsProvider("cloudru", "Cloud.ru", new Uri($"http://127.0.0.1:{cloud}/v1/"), 1, 1),
-                new ChatCompletionsProvider("sber", "Sber AI Studio", new Uri($"http://127.0.0.1:{sber}/v1/"), 1, 1)
-            };
+            var cloudClient = new ChatCompletionsProvider("cloudru", "Cloud.ru", new Uri($"http://127.0.0.1:{cloud}/v1/"), 1, 1);
+            var sberClient = new ChatCompletionsProvider("sber", "Sber AI Studio", new Uri($"http://127.0.0.1:{sber}/v1/"), 1, 1);
+            IModelProvider[] clients = studio
+                ? [new CloudModelProvider(settings.Routes, cloudClient), new SberAiStudioProvider(sberClient)]
+                : [cloudClient, sberClient];
             foreach (var client in clients) {
                 if (existing.TryGetValue(client.Id, out var saved) && (only is null || only == client.Id)) {
                     vault.Write(client.Id, saved.Revision.ToString("N") + ".fixture-" + client.Id);

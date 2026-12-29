@@ -14,7 +14,8 @@ import threading
 import time
 
 from check_catalog import PLAIN, TITLE, catalog_service, providers
-from check_service import ALIAS, require
+from check_service import ALIAS, MODEL, require
+import check_sber
 
 
 SANDBOX = "/usr/bin/sandbox-exec"
@@ -300,6 +301,36 @@ def probe(dll, binary):
                         stable_alias_after_refresh=True)
 
 
+def probe_studio(dll, binary):
+    """Проверить выбор маршрутов с каталогами без дополнительных свойств."""
+    require(Path(SANDBOX).is_file() and binary.is_file(), "Sandbox or executable missing")
+    with tempfile.TemporaryDirectory(prefix="ami-studio-codex-") as directory, check_sber.providers() as (cloud, sber):
+        root = Path(directory).resolve()
+        cloud.mode = sber.mode = "codex"
+        with catalog_service(dll, root / "state", cloud, sber, only="studio") as service:
+            aliases, _ = check_sber.catalog(service, cloud, sber)
+            expected = {
+                aliases[MODEL]: ("Cloud.ru · GigaChat 4 708B", "none", ("none",)),
+                aliases[check_sber.SBER708]: ("Sber AI Studio · GigaChat 4 708B", "none", ("none",)),
+                aliases[check_sber.SBER37]: ("Sber AI Studio · GigaChat 4 37B", "none", ("none",)),
+            }
+            scratch = root / "profile"
+            options = profile(scratch, service)
+            command = sandbox(binary, scratch, service.port)
+            with app(command, options) as client:
+                require(client.models() == expected, "Codex studio catalog")
+                for model, slug in aliases.items():
+                    mock = cloud if model == MODEL else sber
+                    marker = check_sber.marker(mock) + " synthetic"
+                    client.turn(options["cwd"], slug, "none", marker, mock.reply[model])
+                    cli(command, options, slug, "none", marker, mock.reply[model])
+            require(cloud.calls == [(MODEL, "codex", 0)] * 2, "Cloud.ru studio calls")
+            require(sber.calls == [(model, "codex", 0) for model in check_sber.SBER_MODELS for _ in range(2)],
+                    "Sber studio calls")
+            return dict(visible=len(aliases), app_server_turns=3, cli_turns=3,
+                        cloud_posts=len(cloud.calls), sber_posts=len(sber.calls))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dll", type=Path, help="Ami.Tests.dll с режимом catalog")
@@ -309,6 +340,7 @@ def main():
     for binary in args.binary or (STANDALONE, DESKTOP):
         try:
             result = probe(str(args.dll.resolve()), binary.resolve(strict=True))
+            result["studio"] = probe_studio(str(args.dll.resolve()), binary.resolve(strict=True))
             print(json.dumps(result, ensure_ascii=False), flush=True)
         except Exception as error:
             # только известные сообщения проверок, без stderr, путей, адресов и тел
