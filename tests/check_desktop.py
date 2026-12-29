@@ -204,6 +204,9 @@ def main():
                        timeout=130, check=True)
         subprocess.run([sys.executable, "-B", ROOT / "tests/check_sber.py", dll], cwd=ROOT,
                        timeout=100, check=True)
+        for check in ("check_limits.py", "check_quota.py"):
+            subprocess.run([sys.executable, "-B", ROOT / "tests" / check, dll], cwd=ROOT,
+                           timeout=120, check=True)
         binary = build(root / "AMI.app")
         home = root / "home"
         home.mkdir(mode=0o700)

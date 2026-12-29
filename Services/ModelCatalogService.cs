@@ -2,6 +2,7 @@ using System.Net;
 using Ami.Clients;
 using Ami.Configuration;
 using Ami.Dto;
+using Ami.Exceptions;
 
 namespace Ami.Services;
 
@@ -10,6 +11,7 @@ internal sealed class ModelCatalogService : IDisposable {
     private readonly ConnectionRegistry registry;
     private readonly Dictionary<string, IModelProvider> providers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ProviderSnapshot> snapshots = new(StringComparer.Ordinal);
+    private readonly HashSet<string> deferred = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CancellationTokenSource> updates = new(StringComparer.Ordinal);
     internal long Version { get; private set; }
 
@@ -40,6 +42,7 @@ internal sealed class ModelCatalogService : IDisposable {
             return;
         }
         CancelUpdate(id);
+        deferred.Remove(id);
         snapshots.Remove(id);
         registry.SuspendCatalog(id);
         Version++;
@@ -54,7 +57,9 @@ internal sealed class ModelCatalogService : IDisposable {
 
     public IReadOnlyList<ProviderCatalog> ListProviders() {
         lock (registry.Gate) {
-            return providers.Values.Select(Describe).ToArray();
+            return providers.Values.Select(provider => Describe(provider) with {
+                RefreshDeferred = deferred.Contains(provider.Id)
+            }).ToArray();
         }
     }
 
@@ -159,8 +164,17 @@ internal sealed class ModelCatalogService : IDisposable {
                     .Select(model => model.Id).ToHashSet(StringComparer.Ordinal);
                 registry.Reconcile(providerId, confirmed, "exa");
                 CatalogStatus state = models.Count == 0 ? CatalogStatus.Empty : CatalogStatus.Ready;
+                deferred.Remove(providerId);
                 snapshots[providerId] = new ProviderSnapshot(revision, state, models);
                 Version++;
+            }
+        } catch (CatalogBusyException) {
+            // до первого GET не дошли, локальная занятость не меняет права и состояние предыдущего списка
+            cancellation.ThrowIfCancellationRequested();
+            lock (registry.Gate) {
+                if (Current(providerId, revision, timeout)) {
+                    deferred.Add(providerId);
+                }
             }
         } catch (Exception error) when (error is not OperationCanceledException || !cancellation.IsCancellationRequested) {
             lock (registry.Gate) {
@@ -193,6 +207,7 @@ internal sealed class ModelCatalogService : IDisposable {
     }
 
     private void Failed(string id, Guid revision, bool denied) {
+        deferred.Remove(id);
         registry.SuspendCatalog(id);
         IReadOnlyDictionary<string, ProviderModel> previous =
             snapshots.TryGetValue(id, out ProviderSnapshot? old) && old.Revision == revision

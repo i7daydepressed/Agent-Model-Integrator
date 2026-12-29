@@ -167,7 +167,7 @@ class Catalog:
     def __init__(self, child, port, state, only):
         self.child = child
         self.port = port
-        self.enabled = set(LABELS) if only in (None, "studio") else set(LABELS) & {only}
+        self.enabled = set(LABELS) if only in (None, "studio", "quota") else set(LABELS) & {only}
         self.initial = None
         self.command(None)
         self.route = prefix(state)
@@ -253,8 +253,8 @@ def provider_info(service, mock, status="ready"):
     require(set(data) == {"providers"} and set(entries) == set(LABELS) and len(data["providers"]) == 2,
             "Состав подключений в /catalog")
     for owner, entry in entries.items():
-        require(set(entry) == {"provider_id", "display_name", "status", "models"}
-                and entry["display_name"] == LABELS[owner], "Поля подключения")
+        require(set(entry) == {"provider_id", "display_name", "status", "models", "refresh_deferred"}
+                and entry["refresh_deferred"] is False and entry["display_name"] == LABELS[owner], "Поля подключения")
     entry = entries[mock.provider]
     require(entry["status"] == status, "Ожидалось состояние каталога " + status)
     rows = {row["id"]: row for row in entry["models"]}

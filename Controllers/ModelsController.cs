@@ -24,6 +24,7 @@ internal sealed class ModelsController(
             provider_id = provider.ProviderId,
             display_name = provider.ProviderName,
             status = JsonNamingPolicy.SnakeCaseLower.ConvertName(provider.Status.ToString()),
+            refresh_deferred = provider.RefreshDeferred,
             models = provider.Models.Select(row => new {
                 id = row.Model.Id,
                 display_name = row.Model.DisplayName,

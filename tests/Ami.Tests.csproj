@@ -15,6 +15,7 @@
     <Compile Include="StartedResponseFeature.cs" />
     <Compile Include="UnitTests.cs" />
     <Compile Include="CatalogFixture.cs" />
+    <Compile Include="QuotaClock.cs" />
     <Compile Include="FixtureProvider.cs" />
     <Compile Include="ConnectionFixture.cs" />
     <Compile Include="ModelCatalogTests.cs" />

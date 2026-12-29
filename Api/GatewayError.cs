@@ -4,7 +4,7 @@ using Ami.Exceptions;
 
 namespace Ami.Api;
 
-internal sealed record GatewayError(int Status, string Code, string Message) {
+internal sealed record GatewayError(int Status, string Code, string Message, int? RetryAfterSeconds = null) {
     public static GatewayError FromInput(string code) {
         return code switch {
             "unsupported_model" => new(400, code, "Выберите модель из каталога AMI."),
@@ -71,6 +71,9 @@ internal sealed record GatewayError(int Status, string Code, string Message) {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
         timeout.CancelAfter(TimeSpan.FromSeconds(2));
         context.Response.StatusCode = Status;
+        if (Status == 429 && RetryAfterSeconds is int seconds) {
+            context.Response.Headers.RetryAfter = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
         var body = new { error = new { code = Code, type = "gateway_error", message = "AMI. " + Message } };
         byte[] data = JsonSerializer.SerializeToUtf8Bytes(body);
         await JsonResponseWriter.WriteAsync(context, data, timeout.Token);

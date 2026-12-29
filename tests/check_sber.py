@@ -375,6 +375,7 @@ def errors(service, cloud, sber, aliases):
         (dict(api_key=PRIVATE), "adapter_override"), (dict(base_url="http://127.0.0.1:1"), "adapter_override"),
     ):
         rejected(service, sber, dict(body, **patch), 400, code)
+    service.command("minute")
     for mode, status, code in (
         ("invalid-key", 401, "provider_auth"), ("expired-key", 401, "provider_auth"),
         (403, 403, "provider_access"), (400, 400, "provider_request"), (422, 422, "provider_request"),
@@ -391,6 +392,7 @@ def errors(service, cloud, sber, aliases):
             _, rows = catalog(service, cloud, sber)
             require(not any(row["verified"] for row in rows.values()), "401 не сбросил подтверждение всего ключа")
         call(service, cloud, MODEL, ALIAS)
+    service.command("minute")
     for mode in ("broken", "early-eof", "finished-eof", "bad-usage", "wrong-id", "wrong-model", "bad-tool"):
         sber.mode = mode
         before, other = len(sber.calls), cloud.connections

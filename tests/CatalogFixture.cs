@@ -1,6 +1,7 @@
 using Ami.Clients;
 using Ami.Configuration;
 using Ami.Services;
+using Ami.Dto;
 
 namespace Ami.Tests;
 
@@ -11,17 +12,19 @@ internal static class CatalogFixture {
         int cloud = GatewaySettings.NumberFromEnvironment("AMI_TEST_CLOUD", 0, 1024, 65535);
         int sber = GatewaySettings.NumberFromEnvironment("AMI_TEST_SBER", 0, 1024, 65535);
         if (directory is null || !Path.IsPathFullyQualified(directory) || cloud == 0 || sber == 0 ||
-            only is not (null or "cloudru" or "sber" or "none" or "studio")) {
+            only is not (null or "cloudru" or "sber" or "none" or "studio" or "quota")) {
             return Task.FromResult(2);
         }
 
-        bool studio = only == "studio";
+        bool quota = only == "quota";
+        bool studio = only == "studio" || quota;
+        var clock = new QuotaClock();
         if (studio) {
             only = null;
         }
         var settings = new GatewaySettings {
             Routes = GatewaySettings.Load().Routes,
-            ActiveRequests = 4,
+            ActiveRequests = quota ? 1 : 4,
             MaxHandlers = 8,
             RequestTimeoutSeconds = 4
         };
@@ -34,9 +37,20 @@ internal static class CatalogFixture {
             var existing = new ConnectionSettingsStore(directory).Load();
             var cloudClient = new ChatCompletionsProvider("cloudru", "Cloud.ru", new Uri($"http://127.0.0.1:{cloud}/v1/"), 1, 1);
             var sberClient = new ChatCompletionsProvider("sber", "Sber AI Studio", new Uri($"http://127.0.0.1:{sber}/v1/"), 1, 1);
-            IModelProvider[] clients = studio
-                ? [new CloudModelProvider(settings.Routes, cloudClient), new SberAiStudioProvider(sberClient)]
-                : [cloudClient, sberClient];
+            IModelProvider[] clients = [cloudClient, sberClient];
+            if (studio) {
+                var ai = new SberAiStudioProvider(sberClient, clock, clock.WaitAsync);
+                clients = [new CloudModelProvider(settings.Routes, cloudClient), ai];
+                if (quota) {
+                    // второе подключение того же пользователя уже знает свою модель
+                    var transport = new ChatCompletionsProvider("peer", "Peer", new Uri($"http://127.0.0.1:{sber}/v1/"), 1, 1);
+                    var model = new ProviderModel("third", "Third", ["none"], null, CacheConvention.Unconfirmed, true);
+                    var peer = new FixtureProvider(transport, (_, _) => Task.FromResult<IReadOnlyList<ProviderModel>>([model])) {
+                        Window = ai.Window
+                    };
+                    clients = [.. clients, peer];
+                }
+            }
             foreach (var client in clients) {
                 if (existing.TryGetValue(client.Id, out var saved) && (only is null || only == client.Id)) {
                     vault.Write(client.Id, saved.Revision.ToString("N") + ".fixture-" + client.Id);
@@ -54,6 +68,9 @@ internal static class CatalogFixture {
         }
 
         async Task<bool> HandleAsync(string command, CancellationToken cancellation) {
+            if (studio && await clock.HandleAsync(command, cancellation)) {
+                return true;
+            }
             if (connection is null || command.Split('-') is not [string action, "cloudru" or "sber"]) {
                 return false;
             }

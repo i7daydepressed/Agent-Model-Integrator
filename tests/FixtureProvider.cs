@@ -9,6 +9,7 @@ internal sealed class FixtureProvider(
     Func<string, CancellationToken, Task<IReadOnlyList<ProviderModel>>> load) : IModelProvider {
     public string Id => transport.Id;
     public string DisplayName => transport.DisplayName;
+    public RequestWindow? Window { get; init; }
     public ConcurrencyLimiter Places => transport.Places;
 
     public Task<IReadOnlyList<ProviderModel>> ListModelsAsync(string key, CancellationToken cancellation) {

@@ -68,7 +68,7 @@ internal sealed class ResponseService : IDisposable {
             }
 
             GatewayError? error = await ExecuteAsync(request, response, options, route.Provider.Places, Send,
-                turn, cancellation, interrupted, completed => success = completed);
+                turn, cancellation, interrupted, route.Provider, completed => success = completed);
             keyRejected = error?.Status == 401;
             return error;
         } finally {
@@ -87,6 +87,7 @@ internal sealed class ResponseService : IDisposable {
         SearchContext? turn,
         CancellationToken cancellation,
         CancellationToken interrupted,
+        IModelProvider? provider = null,
         Action<bool>? completed = null) {
         // ожидание в очереди одного поставщика не расходует общие места для отправки
         // https://github.com/dotnet/runtime/blob/e90aefe1c96f1632dd6892fb72fc179ef60d64a6/src/libraries/System.Threading.RateLimiting/src/System/Threading/RateLimiting/ConcurrencyLimiter.cs#L115-L193
@@ -94,21 +95,49 @@ internal sealed class ResponseService : IDisposable {
         if (!local.IsAcquired) {
             return GatewayError.Busy;
         }
-        using RateLimitLease global = activeRequests.AttemptAcquire();
-        if (!global.IsAcquired) {
-            return GatewayError.Busy;
-        }
         PreparedChatRequest prepared = ChatRequestMapper.Prepare(request, options, cancellation);
         if (prepared.WebSearchUnavailable) {
             response.Headers["X-AMI-Unavailable-Tools"] = "web_search";
         }
-        Task<HttpResponseMessage>? sending = send(prepared.Payload);
-        if (sending is null) {
-            return GatewayError.NotConfigured;
+
+        // пока поставщик ждет своей минуты, общий ресурс остается другим подключениям
+        RateLimitLease? global = null;
+        Task<HttpResponseMessage>? Start() {
+            cancellation.ThrowIfCancellationRequested();
+            global = activeRequests.AttemptAcquire();
+            return global.IsAcquired ? send(prepared.Payload) : null;
         }
-        using HttpResponseMessage upstream = await sending;
+
+        async Task<HttpResponseMessage?> DispatchAsync() {
+            if (provider?.Window is RequestWindow window) {
+                return await window.SendAsync(Start, cancellation);
+            }
+            Task<HttpResponseMessage>? sending = Start();
+            return sending is null ? null : await sending;
+        }
+
+        try {
+            using HttpResponseMessage? upstream = await DispatchAsync();
+            if (upstream is null) {
+                return global is { IsAcquired: false } ? GatewayError.Busy : GatewayError.NotConfigured;
+            }
+            return await RelayAsync(upstream, provider, prepared, response, turn, cancellation, interrupted, completed);
+        } finally {
+            global?.Dispose();
+        }
+    }
+
+    private async Task<GatewayError?> RelayAsync(
+        HttpResponseMessage upstream,
+        IModelProvider? provider,
+        PreparedChatRequest prepared,
+        HttpResponse response,
+        SearchContext? turn,
+        CancellationToken cancellation,
+        CancellationToken interrupted,
+        Action<bool>? completed) {
         if (upstream.StatusCode != HttpStatusCode.OK) {
-            return GatewayError.Provider((int)upstream.StatusCode, connection is not null);
+            return await ProviderErrorMapper.ReadAsync(upstream, provider, cancellation);
         }
         string? mediaType = upstream.Content.Headers.ContentType?.MediaType;
         if (!string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase)) {

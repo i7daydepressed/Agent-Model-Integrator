@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Threading.RateLimiting;
 using Ami.Configuration;
 using Ami.Dto;
+using Ami.Exceptions;
 
 namespace Ami.Clients;
 
@@ -56,7 +57,14 @@ internal sealed class ChatCompletionsProvider : IModelProvider {
         return address.Scheme == Uri.UriSchemeHttps || address.Scheme == Uri.UriSchemeHttp && address.IsLoopback;
     }
 
-    public async Task<IReadOnlyList<ProviderModel>> ListModelsAsync(string key, CancellationToken cancellation) {
+    public Task<IReadOnlyList<ProviderModel>> ListModelsAsync(string key, CancellationToken cancellation) {
+        return ListModelsAsync(key, null, cancellation);
+    }
+
+    internal async Task<IReadOnlyList<ProviderModel>> ListModelsAsync(
+        string key,
+        RequestWindow? window,
+        CancellationToken cancellation) {
         var entries = new List<ProviderModel>();
         var cursors = new HashSet<string>(StringComparer.Ordinal);
         Uri page = models;
@@ -65,7 +73,12 @@ internal sealed class ChatCompletionsProvider : IModelProvider {
         for (int index = 0; index < MaximumPages && remaining > 0; index++) {
             using var request = new HttpRequestMessage(HttpMethod.Get, page);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            using HttpResponseMessage response = await SendRequestAsync(request, key, cancellation);
+            // каждая страница каталога расходует отдельное обращение
+            Task<HttpResponseMessage> SendPage() => SendRequestAsync(request, key, cancellation);
+            using HttpResponseMessage response = window is null
+                ? await SendPage()
+                : await window.SendAsync(SendPage, cancellation, waitForSlot: false)
+                    ?? throw (index == 0 ? new CatalogBusyException() : new InvalidDataException());
             if (response.StatusCode != HttpStatusCode.OK) {
                 throw new HttpRequestException("catalog_unavailable", null, response.StatusCode);
             }
