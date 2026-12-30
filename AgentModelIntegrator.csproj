@@ -8,6 +8,7 @@
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <EnableDefaultItems>false</EnableDefaultItems>
+    <DefineConstants Condition="'$(AmiLocalKeychain)' == 'true'">$(DefineConstants);AMI_LOCAL_KEYCHAIN</DefineConstants>
     <EnableDefaultContentItems>false</EnableDefaultContentItems>
     <PublishRepositoryUrl>false</PublishRepositoryUrl>
   </PropertyGroup>

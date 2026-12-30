@@ -25,8 +25,9 @@
   </ItemGroup>
   <Target Name="BuildMacIcon" AfterTargets="Build" Condition="$([MSBuild]::IsOSPlatform('OSX'))">
     <Exec Command="/usr/bin/sips -s format png &quot;$(MSBuildProjectDirectory)/../docs/AMI-monochrome-v3.svg&quot; --out &quot;$(TargetDir)AMI.png&quot;" />
+    <Exec Command="/usr/bin/sips -s format png &quot;$(MSBuildProjectDirectory)/../docs/AMI-menu-bar.svg&quot; --out &quot;$(TargetDir)AMI-menu-bar.png&quot;" />
   </Target>
   <Target Name="PublishMacIcon" AfterTargets="Publish" Condition="$([MSBuild]::IsOSPlatform('OSX'))">
-    <Copy SourceFiles="$(TargetDir)AMI.png" DestinationFolder="$(PublishDir)" />
+    <Copy SourceFiles="$(TargetDir)AMI.png;$(TargetDir)AMI-menu-bar.png" DestinationFolder="$(PublishDir)" />
   </Target>
 </Project>

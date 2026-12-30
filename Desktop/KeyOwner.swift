@@ -60,7 +60,7 @@ private final class OwnerRequest: @unchecked Sendable {
             return
         }
 
-        request.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Открыть окно ключей.") {
+        request.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "открыть окно ключей AMI") {
             [self] success, failure in
             let confirmed = success && failure == nil
             DispatchQueue.global(qos: .userInitiated).async { [self] in

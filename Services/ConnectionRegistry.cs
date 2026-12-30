@@ -1,5 +1,6 @@
 using Ami.Configuration;
 using Ami.Dto;
+using Ami.Exceptions;
 
 namespace Ami.Services;
 
@@ -64,13 +65,14 @@ internal sealed class ConnectionRegistry {
                     } else {
                         vault.Write(providerId, old);
                     }
-                } catch {
+                } catch (Exception recovery) {
                     blocked.Add(providerId);
                     verified.RemoveWhere(model => model.ProviderId == providerId);
                     KeyChanged?.Invoke(providerId);
-                    throw new IOException("vault_recovery_required");
+                    int status = recovery is KeyStorageException failure ? failure.Problem.Status : 0;
+                    throw new KeyStorageException(KeyStage.Recovery, status);
                 }
-                throw;
+                throw new KeyStorageException(KeyStage.Settings);
             }
             rejectedKeys.Remove(providerId);
             ClearActivity(providerId);
@@ -92,21 +94,24 @@ internal sealed class ConnectionRegistry {
     }
 
     // отсутствие записи в настройках не разрешает затереть неизвестную запись связки
-    internal KeySlot InspectSlot(string providerId) {
+    internal KeySlot InspectSlot(string providerId, out KeyProblem problem) {
         lock (Gate) {
+            problem = default;
             if (!store.Accepts(providerId) || blocked.Contains(providerId)) {
+                problem = new(KeyStage.Conflict);
                 return KeySlot.Unavailable;
             }
             if (bindings.TryGetValue(providerId, out ProviderBinding? binding)) {
-                return ReadKey(providerId, binding.Revision) is null ? KeySlot.Unavailable : KeySlot.Stored;
+                return ReadKey(providerId, binding.Revision, out problem) is null ? KeySlot.Unavailable : KeySlot.Stored;
             }
             try {
                 if (vault.Read(providerId) is null) {
                     locked.Remove(providerId);
                     return KeySlot.Empty;
                 }
+                problem = new(KeyStage.Conflict);
             } catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException) {
-                // до повторной проверки не считаем недоступное хранилище пустым
+                problem = error is KeyStorageException failure ? failure.Problem : new(KeyStage.Read);
             }
             locked.Add(providerId);
             return KeySlot.Unavailable;
@@ -125,8 +130,11 @@ internal sealed class ConnectionRegistry {
         }
     }
 
-    public string? ReadKey(string providerId, Guid revision) {
+    public string? ReadKey(string providerId, Guid revision) => ReadKey(providerId, revision, out _);
+
+    private string? ReadKey(string providerId, Guid revision, out KeyProblem problem) {
         lock (Gate) {
+            problem = default;
             if (Revision(providerId) != revision) {
                 return null;
             }
@@ -138,12 +146,14 @@ internal sealed class ConnectionRegistry {
                     return entry[33..];
                 }
             } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
+                problem = error is KeyStorageException failure ? failure.Problem : new(KeyStage.Read);
                 locked.Add(providerId);
                 verified.RemoveWhere(model => model.ProviderId == providerId);
                 return null;
             } catch (InvalidDataException) {
                 // поврежденную запись блокируем до замены ключа
             }
+            problem = new(KeyStage.Conflict);
             blocked.Add(providerId);
             KeyChanged?.Invoke(providerId);
             verified.RemoveWhere(model => model.ProviderId == providerId);

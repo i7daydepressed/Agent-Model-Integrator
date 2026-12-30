@@ -1,14 +1,26 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using Ami.Dto;
+using Ami.Exceptions;
 
 namespace Ami.Configuration;
 
-internal sealed class MacProviderVault : IProviderVault {
+internal sealed class MacProviderVault : IProviderVault, IDisposable {
     private const int ItemNotFound = -25300;
     private const int KeyLimit = 8192;
     private const int RevisionLength = 33;
     private readonly nint isolatedKeychain;
+    private readonly Lock gate = new();
+    private nint userKeychain;
+    private bool disposed;
+
+    // режим зафиксирован при сборке службы, ошибка доступа его не меняет
+#if AMI_LOCAL_KEYCHAIN
+    internal static bool UsesUserKeychain => true;
+#else
+    internal static bool UsesUserKeychain => false;
+#endif
 
     public MacProviderVault() { }
 
@@ -47,7 +59,7 @@ internal sealed class MacProviderVault : IProviderVault {
         if (status == ItemNotFound) {
             return 0;
         }
-        RequireSuccess(status);
+        RequireSuccess(status, KeyStage.Read);
         if (result == 0) {
             throw new IOException();
         }
@@ -72,9 +84,10 @@ internal sealed class MacProviderVault : IProviderVault {
                 SelectAccount(insert, providerId, adding: true);
                 insert.SetData(bytes);
                 // https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/OSX/libsecurity_keychain/lib/SecItem.cpp#L5002-L5048
-                status = SecItemAdd(insert.Handle, 0);
+                RequireSuccess(SecItemAdd(insert.Handle, 0), KeyStage.Add);
+            } else {
+                RequireSuccess(status, KeyStage.Update);
             }
-            RequireSuccess(status);
         } finally {
             CryptographicOperations.ZeroMemory(bytes);
         }
@@ -93,7 +106,7 @@ internal sealed class MacProviderVault : IProviderVault {
         // https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/OSX/libsecurity_keychain/lib/SecItem.cpp#L5131-L5176
         int status = SecItemDelete(query.Handle);
         if (status != ItemNotFound) {
-            RequireSuccess(status);
+            RequireSuccess(status, KeyStage.Delete);
         }
     }
 
@@ -105,9 +118,20 @@ internal sealed class MacProviderVault : IProviderVault {
 
         // явно выбираем одну реализацию Keychain, без перехода к другой при отказе
         // https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/OSX/libsecurity_keychain/lib/SecItem.cpp#L4108-L4156
-        query.SetBoolean("kSecUseDataProtectionKeychain", isolatedKeychain == 0);
-        if (isolatedKeychain != 0) {
-            query.RestrictTo(isolatedKeychain, adding);
+        bool fileBased = isolatedKeychain != 0 || UsesUserKeychain;
+        query.SetBoolean("kSecUseDataProtectionKeychain", !fileBased);
+        if (fileBased) {
+            lock (gate) {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                nint selected = isolatedKeychain != 0 ? isolatedKeychain : UserKeychain();
+                // https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/OSX/libsecurity_keychain/lib/SecKeychain.cpp#L448-L455
+                RequireSuccess(SecKeychainGetStatus(selected, out uint flags), KeyStage.Access);
+                const uint unlocked = 1;
+                if ((flags & unlocked) == 0) {
+                    throw new KeyStorageException(KeyStage.Locked);
+                }
+                query.RestrictTo(selected, adding);
+            }
         } else if (adding) {
             query.SetConstant("kSecAttrAccessible", "kSecAttrAccessibleWhenUnlockedThisDeviceOnly");
         }
@@ -135,11 +159,46 @@ internal sealed class MacProviderVault : IProviderVault {
         }
     }
 
-    private static void RequireSuccess(int status) {
-        if (status != 0) {
-            throw new IOException();
+    // одна пользовательская связка на весь срок жизни процесса службы
+    private nint UserKeychain() {
+        if (userKeychain == 0) {
+            const int userDomain = 0;
+            // https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/OSX/libsecurity_keychain/lib/SecKeychain.cpp#L867-L875
+            RequireSuccess(SecKeychainSetUserInteractionAllowed(0), KeyStage.Access);
+            // https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/OSX/libsecurity_keychain/lib/SecKeychain.cpp#L361-L372
+            RequireSuccess(SecKeychainCopyDomainDefault(userDomain, out nint selected), KeyStage.Access);
+            if (selected == 0) {
+                throw new KeyStorageException(KeyStage.Access);
+            }
+            userKeychain = selected;
+        }
+        return userKeychain;
+    }
+
+    public void Dispose() {
+        lock (gate) {
+            disposed = true;
+            if (userKeychain != 0) {
+                KeychainQuery.CFRelease(userKeychain);
+                userKeychain = 0;
+            }
         }
     }
+
+    private static void RequireSuccess(int status, KeyStage stage) {
+        if (status != 0) {
+            throw new KeyStorageException(stage, status);
+        }
+    }
+
+    [DllImport(KeychainQuery.Security)]
+    private static extern int SecKeychainCopyDomainDefault(int domain, out nint keychain);
+
+    [DllImport(KeychainQuery.Security)]
+    private static extern int SecKeychainSetUserInteractionAllowed(byte allowed);
+
+    [DllImport(KeychainQuery.Security)]
+    private static extern int SecKeychainGetStatus(nint keychain, out uint flags);
 
     [DllImport(KeychainQuery.Security)]
     private static extern int SecItemCopyMatching(nint query, out nint result);

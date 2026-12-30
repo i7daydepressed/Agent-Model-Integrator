@@ -72,9 +72,9 @@ internal sealed class KeyWindow : Window {
         Reset();
         var close = ActionButton("Заблокировать", LockWindow);
         content.Children.Add(Pair(Label("Ключи", 24, Ink, true), close));
-        content.Children.Add(Provider("Cloud.ru", snapshot.Cloud, KeyAction.AddCloud,
+        content.Children.Add(Provider("Cloud.ru", snapshot.Cloud, snapshot.CloudProblem, KeyAction.AddCloud,
             KeyAction.ReplaceCloud, KeyAction.RemoveCloud));
-        content.Children.Add(Provider("Sber AI Studio", snapshot.Sber, KeyAction.AddSber,
+        content.Children.Add(Provider("Sber AI Studio", snapshot.Sber, snapshot.SberProblem, KeyAction.AddSber,
             KeyAction.ReplaceSber, KeyAction.RemoveSber));
         if (message.Length > 0) {
             content.Children.Add(Label(message, 14, warning ? Warning : Accent, true));
@@ -83,7 +83,13 @@ internal sealed class KeyWindow : Window {
             "Повторный вход потребует подтверждения владельца.", 13, Muted));
     }
 
-    private Control Provider(string name, KeySlot slot, KeyAction add, KeyAction replace, KeyAction remove) {
+    private Control Provider(
+        string name,
+        KeySlot slot,
+        KeyProblem problem,
+        KeyAction add,
+        KeyAction replace,
+        KeyAction remove) {
         string state = slot switch {
             KeySlot.Stored => "Ключ задан",
             KeySlot.Empty => "Нет ключа",
@@ -98,10 +104,41 @@ internal sealed class KeyWindow : Window {
             buttons.Children.Add(ActionButton("Удалить", () => Edit(name, remove)));
         } else if (slot == KeySlot.Empty) {
             buttons.Children.Add(ActionButton("Добавить", () => Edit(name, add)));
-        } else {
+        } else if (problem.Stage == KeyStage.None) {
             data.Children.Add(Label("Проверьте права службы и состояние связки. Запись отключена.", 13, Muted));
         }
-        return Card(Pair(data, buttons));
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(Pair(data, buttons));
+        if (problem.Stage != KeyStage.None) {
+            body.Children.Add(Label(Explain(problem), 14, Warning, true));
+        }
+        return Card(body);
+    }
+
+    internal static string Explain(KeyProblem problem) {
+        string message = problem.Stage switch {
+            KeyStage.Read => "Не удалось прочитать ключ.",
+            KeyStage.Add => "Не удалось добавить ключ.",
+            KeyStage.Update => "Не удалось заменить ключ.",
+            KeyStage.Delete => "Не удалось удалить ключ.",
+            KeyStage.Settings => "Не удалось сохранить настройки AMI. Изменение ключа отменено.",
+            KeyStage.Recovery => "Не удалось вернуть прежнюю запись. Подключение заблокировано.",
+            KeyStage.Conflict => "Запись в связке не совпадает с настройками AMI. Изменения заблокированы.",
+            KeyStage.Locked => "Связка заблокирована. Разблокируйте её и откройте «Ключи» снова.",
+            _ => "Нет доступа к связке macOS."
+        };
+        string reason = problem.Status switch {
+            -34018 => "У службы нет необходимых прав на связку.",
+            -25308 => "Для доступа требуется подтверждение macOS. Проверьте блокировку связки и права службы.",
+            -25293 => "macOS отклонила доступ к записи.",
+            -25299 => "Запись уже существует.",
+            -25294 => "Связка не найдена.",
+            _ => ""
+        };
+        if (reason.Length > 0) {
+            message += " " + reason;
+        }
+        return problem.Status == 0 ? message : $"{message} Код macOS {problem.Status}.";
     }
 
     private bool CanEdit() {
@@ -184,6 +221,10 @@ internal sealed class KeyWindow : Window {
         string message = result.Outcome switch {
             KeyOutcome.Saved when removed => "Ключ удалён с этого Mac.",
             KeyOutcome.Saved => "Ключ сохранён. Обновите каталог в «Подключениях».",
+            KeyOutcome.Failed when (action is KeyAction.RemoveCloud or KeyAction.ReplaceCloud or KeyAction.AddCloud
+                ? result.CloudProblem : result.SberProblem).Stage == KeyStage.Read =>
+                "Изменение не подтверждено. Проверьте запись после восстановления доступа.",
+            KeyOutcome.Failed => "",
             KeyOutcome.Changed => "Состояние изменилось. Проверьте подключение.",
             KeyOutcome.Invalid => "Проверьте формат ключа.",
             _ => "Сохранение не подтверждено. Проверьте доступ к связке."

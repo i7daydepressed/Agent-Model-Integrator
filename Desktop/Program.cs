@@ -13,7 +13,7 @@ internal static class Program {
 
         var builder = AppBuilder.Configure<DesktopApplication>();
         builder.UsePlatformDetect();
-        builder.With(new MacOSPlatformOptions { ShowInDock = false });
+        builder.With(new MacOSPlatformOptions { ShowInDock = true });
         return builder.StartWithClassicDesktopLifetime(args, ShutdownMode.OnExplicitShutdown);
     }
 }

@@ -92,6 +92,7 @@ class DistributionTests(unittest.TestCase):
             "tools/build_desktop.py",
             "Desktop/KeyOwner.swift",
             "tests/check_desktop.py",
+            "tests/DesktopEvent.swift",
             "tests/check_connections.py",
             "tests/check_catalog.py",
             "tests/check_sber.py",
@@ -168,6 +169,8 @@ class DistributionTests(unittest.TestCase):
                 ("docs/codex/impl_notes.md", True),
                 ("docs/codex/steps/v0.2.0/001.md", True),
                 ("docs/AMI-monochrome-v3.svg", False),
+                ("docs/AMI-menu-bar.svg", False),
+                ("docs/AMI-menu-bar.png", True),
                 ("docs/AMI_gateway_comparison.md", False),
                 ("docs/AMI-monochrome-v3.png", True),
                 ("docs/private.txt", True),
@@ -190,6 +193,7 @@ class DistributionTests(unittest.TestCase):
         )
         public_docs = (
             "docs/AMI-monochrome-v3.svg",
+            "docs/AMI-menu-bar.svg",
             "docs/AMI_gateway_comparison.md",
             "docs/v0.0.1/initial_to_v0.0.1_migration.md",
             "docs/v0.1.0/AMI_v0.0.1_to_v0.1.0_migration.md",

@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Text;
 using Ami.Configuration;
 using Ami.Dto;
+using Ami.Exceptions;
 using Ami.Services;
 
 namespace Ami.Tests;
@@ -30,6 +31,7 @@ internal static class KeyServiceTests {
             await CheckAuthorizationAsync(directory.FullName, registry, clock);
             await CheckChangesAsync(directory.FullName, registry, vault, clock);
             await CheckFramesAsync(directory.FullName, registry, clock);
+            await CheckFailuresAsync(directory.FullName, registry, vault, clock);
             await CheckUnavailableAsync(directory.FullName, registry, vault, clock);
             Console.WriteLine("PASS: канал ключей, отмена, срок доступа, две записи и отказ сохранения");
         } finally {
@@ -152,12 +154,13 @@ internal static class KeyServiceTests {
         Require(!settings.Contains("fixture-", StringComparison.Ordinal), "в настройках есть значение ключа");
 
         vault.Locked = true;
-        var locked = new KeyReceipt(KeyOutcome.Changed, KeySlot.Unavailable, KeySlot.Unavailable);
+        var locked = new KeyReceipt(KeyOutcome.Changed, KeySlot.Unavailable, KeySlot.Unavailable,
+            new(KeyStage.Read), new(KeyStage.Read));
         await ExchangeAsync(client, KeyAction.RemoveSber, ticket, "", locked);
         vault.Locked = false;
 
         // вместо файла подставляем каталог, проверяем откат уже выполненной записи
-        var failed = BothSaved with { Outcome = KeyOutcome.Failed };
+        var failed = BothSaved with { Outcome = KeyOutcome.Failed, SberProblem = new(KeyStage.Settings) };
         File.Move(path, path + ".saved");
         Directory.CreateDirectory(path);
         try {
@@ -171,6 +174,49 @@ internal static class KeyServiceTests {
             File.ReadAllText(path) == settings, "отказ записи нарушил согласованность");
     }
 
+    private static async Task CheckFailuresAsync(
+        string directory,
+        ConnectionRegistry registry,
+        MemoryVault vault,
+        SearchClock clock) {
+        var service = new KeyService(registry, _ => Task.FromResult(true), clock);
+        await WithChannelAsync(directory, service, async client => {
+            Guid ticket = await ExchangeAsync(client, KeyAction.Open, Guid.Empty, "", OpenEmpty);
+            vault.NextWriteError = new KeyStorageException(KeyStage.Add, -34018);
+            var failed = OpenEmpty with { Outcome = KeyOutcome.Failed, CloudProblem = new(KeyStage.Add, -34018) };
+            await ExchangeAsync(client, KeyAction.AddCloud, ticket, "fixture-denied", failed);
+            Require(vault.Read("cloudru") is null && !registry.Configured("cloudru"), "не ожидали записи");
+        });
+
+        string verify = Path.Combine(directory, "verify");
+        Directory.CreateDirectory(verify);
+        var delayed = new MemoryVault { LockAfterWrite = true };
+        var written = new ConnectionRegistry(delayed, new ConnectionSettingsStore(verify));
+        var check = new KeyService(written, _ => Task.FromResult(true), clock);
+        await WithChannelAsync(directory, check, async client => {
+            Guid ticket = await ExchangeAsync(client, KeyAction.Open, Guid.Empty, "", OpenEmpty);
+            var failed = new KeyReceipt(KeyOutcome.Failed, KeySlot.Unavailable, KeySlot.Unavailable,
+                new(KeyStage.Read), new(KeyStage.Read));
+            await ExchangeAsync(client, KeyAction.AddCloud, ticket, "fixture-verify", failed);
+            delayed.Locked = false;
+            Require(written.InspectSlot("cloudru", out _) == KeySlot.Stored, "нельзя подтвердить запись до чтения");
+        });
+
+        string target = Path.Combine(directory, "rollback");
+        Directory.CreateDirectory(target);
+        var broken = new MemoryVault { DeleteError = new KeyStorageException(KeyStage.Delete, -25308) };
+        var blocked = new ConnectionRegistry(broken, new ConnectionSettingsStore(target));
+        Directory.CreateDirectory(Path.Combine(target, "connections.json"));
+        var recovery = new KeyService(blocked, _ => Task.FromResult(true), clock);
+        await WithChannelAsync(directory, recovery, async client => {
+            Guid ticket = await ExchangeAsync(client, KeyAction.Open, Guid.Empty, "", OpenEmpty);
+            var failed = new KeyReceipt(KeyOutcome.Failed, KeySlot.Empty, KeySlot.Unavailable,
+                default, new(KeyStage.Recovery, -25308));
+            await ExchangeAsync(client, KeyAction.AddSber, ticket, "fixture-recovery", failed);
+            Require(!blocked.Configured("sber"), "восстановление не завершилось");
+        });
+    }
+
     private static async Task CheckUnavailableAsync(
         string directory,
         ConnectionRegistry registry,
@@ -180,7 +226,7 @@ internal static class KeyServiceTests {
         vault.Write("cloudru", "fixture-unknown");
         var service = new KeyService(registry, _ => Task.FromResult(true), clock);
         await WithChannelAsync(directory, service, async client => {
-            var unavailable = new KeyReceipt(KeyOutcome.Opened, KeySlot.Unavailable, KeySlot.Empty);
+            var unavailable = new KeyReceipt(KeyOutcome.Opened, KeySlot.Unavailable, KeySlot.Empty, new(KeyStage.Conflict));
             Guid id = await ExchangeAsync(client, KeyAction.Open, Guid.Empty, "", unavailable);
             var changed = unavailable with { Outcome = KeyOutcome.Changed };
             await ExchangeAsync(client, KeyAction.AddCloud, id, "fixture-rejected", changed);
@@ -255,9 +301,11 @@ internal static class KeyServiceTests {
     }
 
     private static async Task<Guid> ReceiveAsync(Stream client, Guid ticket, KeyReceipt expected) {
-        byte[] reply = new byte[HeaderSize];
+        byte[] reply = new byte[29];
         await client.ReadExactlyAsync(reply).AsTask().WaitAsync(Timeout);
-        var received = new KeyReceipt((KeyOutcome)reply[0], (KeySlot)reply[17], (KeySlot)reply[18]);
+        var received = new KeyReceipt((KeyOutcome)reply[0], (KeySlot)reply[17], (KeySlot)reply[18],
+            new((KeyStage)reply[19], BinaryPrimitives.ReadInt32LittleEndian(reply.AsSpan(20))),
+            new((KeyStage)reply[24], BinaryPrimitives.ReadInt32LittleEndian(reply.AsSpan(25))));
         var actual = new Guid(reply.AsSpan(1, 16));
         bool correct = expected.Outcome switch {
             KeyOutcome.Opened => actual != Guid.Empty,

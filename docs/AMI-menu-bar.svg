@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 24 24">
+  <title>AMI — menu bar template</title>
+  <g fill="none" stroke="#000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Three providers converge on the central gateway. -->
+    <path d="M5.6 5.8H6.8Q8.2 5.8 8.2 7.2V10.6Q8.2 12 9.6 12H10"/>
+    <path d="M5.6 12H10"/>
+    <path d="M5.6 18.2H6.8Q8.2 18.2 8.2 16.8V13.4Q8.2 12 9.6 12"/>
+    <!-- The gateway fans out to two conversation endpoints. -->
+    <path d="M15 12H16.2Q17.6 12 17.6 10.6V8.1Q17.6 6.7 19 6.7H19.7"/>
+    <path d="M17.6 12V15.9Q17.6 17.3 19 17.3H19.7"/>
+    <rect x="10" y="8.1" width="5" height="7.8" rx="1.45"/>
+    <path d="M19.7 4.5H22.1Q23 4.5 23 5.4V7.9Q23 8.8 22.1 8.8H21.7L20.5 9.8V8.8H19.7Q18.8 8.8 18.8 7.9V5.4Q18.8 4.5 19.7 4.5Z"/>
+    <path d="M19.7 15.1H22.1Q23 15.1 23 16V18.5Q23 19.4 22.1 19.4H21.7L20.5 20.4V19.4H19.7Q18.8 19.4 18.8 18.5V16Q18.8 15.1 19.7 15.1Z"/>
+  </g>
+  <g fill="#000">
+    <circle cx="3.4" cy="5.8" r="2.15"/>
+    <rect x="1.25" y="9.85" width="4.3" height="4.3" rx=".85"/>
+    <path d="M3.4 15.85L5.75 18.2L3.4 20.55L1.05 18.2Z"/>
+  </g>
+</svg>

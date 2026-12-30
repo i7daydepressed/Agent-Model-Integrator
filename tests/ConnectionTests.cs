@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Ami.Configuration;
 using Ami.Dto;
+using Ami.Exceptions;
 using Ami.Services;
 using Microsoft.AspNetCore.Http;
 
@@ -57,8 +58,8 @@ internal static class ConnectionTests {
             // отказ сохранения после записи ключа, прежняя запись должна восстановиться
             File.Move(file, file + ".saved");
             Directory.CreateDirectory(file);
-            Reject<InvalidDataException>(() => registry.ReplaceKey("cloudru", "fixture-failed"));
-            Reject<InvalidDataException>(() => registry.RemoveKey("cloudru"));
+            Reject<KeyStorageException>(() => registry.ReplaceKey("cloudru", "fixture-failed"));
+            Reject<KeyStorageException>(() => registry.RemoveKey("cloudru"));
             Require(registry.ReadKey("cloudru", revision) == "fixture-first");
             Reject<InvalidDataException>(() => registry.SetSearch(First, false));
             Require(registry.SearchGrant(First) is null);

@@ -14,6 +14,7 @@ internal sealed class DesktopShell {
     private readonly NativeMenuItem quitItem;
     private readonly TrayIcon tray;
     private readonly DispatcherTimer updates = new() { Interval = TimeSpan.FromSeconds(4) };
+    private TaskCompletionSource<bool>? dockReopen;
     private bool exiting;
     private bool allowShutdown;
 
@@ -44,11 +45,16 @@ internal sealed class DesktopShell {
         };
         menu.Items.Add(keys);
         menu.Items.Add(quitItem);
-        tray = new TrayIcon { Icon = icon, ToolTipText = "Agent Model Integrator", Menu = menu, IsVisible = true };
+        var menuIcon = new WindowIcon(Path.Combine(DesktopPaths.ResourcesDirectory, "AMI-menu-bar.png"));
+        tray = new TrayIcon { Icon = menuIcon, ToolTipText = "Agent Model Integrator", Menu = menu, IsVisible = true };
         MacOSProperties.SetIsTemplateIcon(tray, true);
         TrayIcon.SetIcons(app, new TrayIcons { tray });
 
         desktop.MainWindow = window;
+        IActivatableLifetime? activatable = app.TryGetFeature<IActivatableLifetime>();
+        if (activatable is not null) {
+            activatable.Activated += OnActivated;
+        }
         desktop.ShutdownRequested += (_, args) => {
             if (!allowShutdown) {
                 args.Cancel = true;
@@ -56,6 +62,9 @@ internal sealed class DesktopShell {
             }
         };
         desktop.Exit += (_, _) => {
+            if (activatable is not null) {
+                activatable.Activated -= OnActivated;
+            }
             updates.Stop();
             service.Dispose();
             tray.Dispose();
@@ -105,6 +114,9 @@ internal sealed class DesktopShell {
     }
 
     private void OpenWindow() {
+        if (exiting) {
+            return;
+        }
         if (!window.IsVisible) {
             window.Show();
         }
@@ -113,6 +125,18 @@ internal sealed class DesktopShell {
         if (service.HasSession && !exiting && service.Status.State is not (ServiceState.Stopping or ServiceState.StopTimeout)) {
             Refresh();
         }
+    }
+
+    // повторное открытие из Dock возвращает существующий экземпляр
+    private void OnActivated(object? sender, ActivatedEventArgs args) {
+        if (args.Kind != ActivationKind.Reopen) {
+            return;
+        }
+        Dispatcher.UIThread.Post(() => {
+            bool wasHidden = !window.IsVisible;
+            OpenWindow();
+            dockReopen?.TrySetResult(wasHidden && window.IsVisible);
+        });
     }
 
     private void RequestExit() {
@@ -157,13 +181,26 @@ internal sealed class DesktopShell {
             }
 
             reporter.Write("window_closed");
-            if (await Task.Run(Console.ReadLine) != "reopen") {
+            string? opening = await Task.Run(Console.ReadLine);
+            if (opening == "dock-reopen") {
+                var reopened = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                dockReopen = reopened;
+                reporter.Write("dock_waiting");
+                bool shown = await reopened.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                dockReopen = null;
+                if (!shown) {
+                    reporter.Write("check_error");
+                    RequestExit();
+                    return;
+                }
+                reporter.Write("dock_reopened");
+            } else if (opening == "reopen") {
+                Execute(openItem);
+            } else {
                 reporter.Write("check_error");
                 RequestExit();
                 return;
             }
-
-            Execute(openItem);
             if (!window.IsVisible) {
                 reporter.Write("check_error");
                 RequestExit();
@@ -172,15 +209,15 @@ internal sealed class DesktopShell {
 
             reporter.Write("window_reopened");
             while (await Task.Run(Console.ReadLine) is string command) {
-                if (command != "quit") {
+                if (command == "quit") {
+                    Execute(quitItem);
+                } else {
                     reporter.Write("check_error");
                     RequestExit();
                     return;
                 }
-
-                Execute(quitItem);
             }
-        } catch (IOException) {
+        } catch (Exception error) when (error is IOException or TimeoutException) {
             reporter.Write("check_error");
         }
 

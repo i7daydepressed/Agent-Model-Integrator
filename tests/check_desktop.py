@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import json
 import os
+import plistlib
 from pathlib import Path
 import select
 import shlex
@@ -74,6 +75,16 @@ def window(binary, home, port, **extra):
 
 
 def native(binary, home):
+    info = plistlib.loads((binary.parents[1] / "Info.plist").read_bytes())
+    require(info.get("LSUIElement") is False, "Приложение скрыто из Dock")
+    sender = home / "desktop-event"
+    subprocess.run(["xcrun", "swiftc", ROOT / "tests/DesktopEvent.swift", "-o", sender],
+                   timeout=60, check=True)
+
+    def send_event(app, action):
+        require(app.poll() is None, "Тестовое приложение завершилось до события macOS")
+        subprocess.run([sender, str(app.pid), binary.resolve(), action], timeout=6, check=True)
+
     state = home / "Library/Application Support/Agent Model Integrator"
     state.parent.mkdir(parents=True)
     with upstream() as occupant:
@@ -99,13 +110,18 @@ def native(binary, home):
         with request(port, path + "/mcp", data=listing, headers={"X-AMI-Channel": "fixture-mcp-a"}) as response:
             require(json.load(response)["result"]["tools"] == [], "Тестовый канал доступен рабочей службе")
         require(not (home / ".codex").exists(), "Профиль создан без подтверждения")
-        reopen(app)
+        app.stdin.write(b"dock-reopen\n")
+        expect(app, "dock_waiting")
+        send_event(app, "reopen")
+        expect(app, "dock_reopened", "window_reopened")
         require(pid == process_id(app), "Повторное открытие окна сменило службу")
         with request(port, path + "/health") as response:
             require(json.load(response)["ready"], "Нет ответа после открытия окна")
-        quit_app(app)
+        send_event(app, "quit")
+        expect(app, "service_stopped")
+        require(app.wait(timeout=6) == 0, "Не завершилось приложение после выхода через macOS")
     check_free(port)
-    print("PASS  Занятый порт, пустой каталог, закрытие, меню, тот же процесс и выход")
+    print("PASS  Занятый порт, пустой каталог, меню, возврат из Dock, тот же процесс и выход через macOS")
 
     with window(binary, home, port) as app:
         expect(app, "service_ready", "window_closed")

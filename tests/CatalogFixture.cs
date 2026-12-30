@@ -73,6 +73,9 @@ internal static class CatalogFixture {
                     connection.Registry.ReplaceKey(client.Id, "fixture-" + client.Id);
                 }
             }
+            if (Environment.GetEnvironmentVariable("AMI_TEST_KEY_ERROR") == "1") {
+                vault.NextWriteError = new(KeyStage.Update, -34018);
+            }
             return connection;
         }
 

@@ -6,14 +6,15 @@ using Microsoft.AspNetCore.Connections;
 namespace Ami.Services;
 
 internal static class ManagedService {
-    public static Task<int> RunAsync() {
+    public static async Task<int> RunAsync() {
         try {
             string directory = ServiceLocation.DirectoryPath;
             GatewaySettings settings = GatewaySettings.Load();
-            return RunAsync(directory, settings, service: null,
-                () => new ManagedConnection(directory, new MacProviderVault(), settings));
+            using var vault = new MacProviderVault();
+            return await RunAsync(directory, settings, service: null,
+                () => new ManagedConnection(directory, vault, settings));
         } catch (Exception) {
-            return Task.FromResult(ServiceChannel.Fail("failed"));
+            return ServiceChannel.Fail("failed");
         }
     }
 

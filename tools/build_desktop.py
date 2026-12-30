@@ -13,13 +13,14 @@ from xml.parsers.expat import ExpatError
 
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP_ID = "local.ami.desktop"
-BUNDLE_VERSION = "25.2"
+BUNDLE_VERSION = "25.3"
 
 
-def publish(project, output):
+def publish(project, output, *, local_keychain=False):
     subprocess.run([
         "dotnet", "publish", project, "-c", "Release", "-r", "osx-arm64",
-        "-p:InformationalVersion=0.2.0-dev.025.2", "-p:IncludeSourceRevisionInInformationalVersion=false",
+        f"-p:AmiLocalKeychain={str(local_keychain).lower()}",
+        "-p:InformationalVersion=0.2.0-dev.025.3", "-p:IncludeSourceRevisionInInformationalVersion=false",
         "--self-contained", "true", "--nologo", "-p:DebugType=None", "-p:PublishSingleFile=true", "-o", output,
     ], cwd=ROOT, check=True)
 
@@ -138,8 +139,9 @@ def build(output, *, identity=None, helper_id=None, helper_profile=None, helper_
             team = prepare_helper(helper, helper_id, helper_profile, helper_entitlements, rights)
 
         publish("Desktop/Ami.Desktop.csproj", binary)
-        (binary / "AMI.png").rename(resources / "AMI.png")
-        publish("AgentModelIntegrator.csproj", service)
+        for icon_name in ("AMI.png", "AMI-menu-bar.png"):
+            (binary / icon_name).rename(resources / icon_name)
+        publish("AgentModelIntegrator.csproj", service, local_keychain=identity == "-")
         build_libraries(binary, identity)
         build_libraries(service, identity)
         if identity == "-":
@@ -152,7 +154,7 @@ def build(output, *, identity=None, helper_id=None, helper_profile=None, helper_
                         ROOT / "docs/AMI-monochrome-v3.svg", "--out", icon], check=True)
         info = dict(CFBundleExecutable="ami-desktop", CFBundleIconFile=icon.name,
                     CFBundleName="Agent Model Integrator", CFBundleIdentifier=DESKTOP_ID,
-                    CFBundlePackageType="APPL", CFBundleVersion=BUNDLE_VERSION, LSUIElement=True,
+                    CFBundlePackageType="APPL", CFBundleVersion=BUNDLE_VERSION, LSUIElement=False,
                     NSHighResolutionCapable=True)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         # подписываем внешнее приложение после всех вложенных компонентов

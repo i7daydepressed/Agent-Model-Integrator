@@ -1,7 +1,10 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using Ami.Configuration;
+using Ami.Dto;
+using Ami.Exceptions;
 
 namespace Ami.Tests;
 
@@ -35,6 +38,10 @@ internal static class ProviderVaultTests {
         // запрет действует только внутри процесса vault-test
         // https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/OSX/libsecurity_keychain/lib/SecKeychain.cpp#L867-L875
         Require(SecKeychainSetUserInteractionAllowed(0) == 0);
+        if (Environment.GetEnvironmentVariable("AMI_TEST_REOPEN") == "1") {
+            ReopenIsolated(folder);
+            return;
+        }
         string path = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".keychain");
         byte[] password = Encoding.ASCII.GetBytes(RandomNumberGenerator.GetHexString(64));
         try {
@@ -43,7 +50,7 @@ internal static class ProviderVaultTests {
             int status = SecKeychainCreate(path, (uint)password.Length, password, 0, 0, out nint keychain);
             Require(status == 0 && keychain != 0);
             try {
-                CheckAccounts(keychain, password);
+                CheckAccounts(keychain, path, password);
             } finally {
                 int deleted = SecKeychainDelete(keychain);
                 KeychainQuery.CFRelease(keychain);
@@ -54,7 +61,7 @@ internal static class ProviderVaultTests {
         }
     }
 
-    private static void CheckAccounts(nint keychain, byte[] password) {
+    private static void CheckAccounts(nint keychain, string path, byte[] password) {
         IProviderVault vault = new MacProviderVault(keychain);
         string cloud = Record(64);
         string sber = Record(64);
@@ -71,12 +78,14 @@ internal static class ProviderVaultTests {
         Expect<InvalidDataException>(() => vault.Write("sber", cloud + "\n"));
         Require(vault.Read("cloudru") == changed && vault.Read("sber") == sber);
 
+        CheckInNewProcess(path, password, changed, sber);
+
         // заблокированную связку нельзя принять за пустую
         // https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/OSX/libsecurity_keychain/lib/SecKeychain.cpp#L196-L227
         Require(SecKeychainLock(keychain) == 0);
-        Expect<IOException>(() => vault.Read("cloudru"));
-        Expect<IOException>(() => vault.Write("cloudru", cloud));
-        Expect<IOException>(() => vault.Delete("sber"));
+        ExpectLocked(() => vault.Read("cloudru"));
+        ExpectLocked(() => vault.Write("cloudru", cloud));
+        ExpectLocked(() => vault.Delete("sber"));
         Require(SecKeychainUnlock(keychain, (uint)password.Length, password, 1) == 0);
 
         vault = new MacProviderVault(keychain);
@@ -86,6 +95,67 @@ internal static class ProviderVaultTests {
         Require(vault.Read("cloudru") is null && vault.Read("sber") == sber);
         vault.Delete("sber");
         Require(vault.Read("sber") is null);
+    }
+
+    // отдельный экземпляр той же сборки открывает временную связку с нуля
+    private static void CheckInNewProcess(string path, byte[] password, string cloud, string sber) {
+        var start = new ProcessStartInfo(Environment.ProcessPath!) {
+            UseShellExecute = false,
+            RedirectStandardInput = true
+        };
+        if (Path.GetFileNameWithoutExtension(start.FileName) == "dotnet") {
+            start.ArgumentList.Add(typeof(ProviderVaultTests).Assembly.Location);
+        }
+        start.ArgumentList.Add("vault-test");
+        start.Environment["AMI_TEST_REOPEN"] = "1";
+        using Process child = Process.Start(start)!;
+        using (var input = new BinaryWriter(child.StandardInput.BaseStream)) {
+            input.Write(Path.GetFileNameWithoutExtension(path));
+            input.Write(password);
+            input.Write(SHA256.HashData(Encoding.ASCII.GetBytes(cloud)));
+            input.Write(SHA256.HashData(Encoding.ASCII.GetBytes(sber)));
+        }
+        if (!child.WaitForExit(15000)) {
+            child.Kill();
+            throw new TimeoutException();
+        }
+        Require(child.ExitCode == 0);
+    }
+
+    private static void ReopenIsolated(string folder) {
+        using var input = new BinaryReader(Console.OpenStandardInput());
+        string id = input.ReadString();
+        Require(Guid.TryParseExact(id, "N", out _));
+        string path = Path.Combine(folder, id + ".keychain");
+        Require(File.Exists(path) || File.Exists(path + "-db"));
+        Require(new FileInfo(path).LinkTarget is null && new FileInfo(path + "-db").LinkTarget is null);
+        byte[] password = input.ReadBytes(64);
+        try {
+            Require(password.Length == 64);
+            // https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/OSX/libsecurity_keychain/lib/SecKeychain.cpp#L88-L100
+            Require(SecKeychainOpen(path, out nint keychain) == 0 && keychain != 0);
+            try {
+                Require(SecKeychainUnlock(keychain, (uint)password.Length, password, 1) == 0);
+                using var vault = new MacProviderVault(keychain);
+                foreach (string provider in new[] { "cloudru", "sber" }) {
+                    string value = vault.Read(provider) ?? throw new InvalidDataException();
+                    Require(SHA256.HashData(Encoding.ASCII.GetBytes(value)).SequenceEqual(input.ReadBytes(32)));
+                }
+            } finally {
+                KeychainQuery.CFRelease(keychain);
+            }
+        } finally {
+            CryptographicOperations.ZeroMemory(password);
+        }
+    }
+
+    private static void ExpectLocked(Action operation) {
+        try {
+            operation();
+        } catch (KeyStorageException error) when (error.Problem == new KeyProblem(KeyStage.Locked)) {
+            return;
+        }
+        throw new InvalidOperationException("Ожидалась блокировка связки");
     }
 
     private static string Record(int length) {
@@ -106,6 +176,9 @@ internal static class ProviderVaultTests {
             throw new InvalidOperationException("Не пройдена проверка хранилища");
         }
     }
+
+    [DllImport(KeychainQuery.Security)]
+    private static extern int SecKeychainOpen(string path, out nint keychain);
 
     [DllImport(KeychainQuery.Security)]
     private static extern int SecKeychainCreate(

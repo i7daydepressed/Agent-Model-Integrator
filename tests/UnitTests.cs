@@ -20,7 +20,9 @@ internal static class UnitTests {
     public static async Task<int> Main(string[] args) {
         if (args is ["vault-test"]) {
             ProviderVaultTests.RunIsolated();
-            Console.WriteLine("PASS: изолированная связка ключей");
+            Console.WriteLine(Environment.GetEnvironmentVariable("AMI_TEST_REOPEN") == "1"
+                ? "PASS: новый процесс прочитал обе записи"
+                : "PASS: изолированная связка ключей");
             return 0;
         }
         if (args is ["catalog"]) {

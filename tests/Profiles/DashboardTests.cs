@@ -181,9 +181,12 @@ internal static class DashboardTests {
     }
 
     private static async Task EditKeysAsync(StatusWindow window, ServiceClient service) {
+        long started = TimeProvider.System.GetTimestamp();
         window.OpenKeys();
         await UntilAsync(() => window.Editor is { IsVisible: true });
         KeyWindow editor = window.Editor!;
+        var closed = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        editor.Closed += (_, _) => closed.TrySetResult(TimeProvider.System.GetElapsedTime(started));
         for (int index = 0; index < 2; index++) {
             Click(Find(editor, "Удалить", index));
             Click(Find(editor, "Отмена"));
@@ -194,6 +197,16 @@ internal static class DashboardTests {
             Require(Has(editor, "Проверьте ключ"), "формат ключа");
             field.Text = "fixture-replacement";
             Click(Find(editor, "Заменить ключ"));
+            if (index == 0 && Environment.GetEnvironmentVariable("AMI_TEST_KEY_ERROR") == "1") {
+                await UntilAsync(() => Has(editor, "Код macOS -34018"));
+                Require(Has(editor, "Не удалось заменить ключ") && !Has(editor, "fixture-") &&
+                    string.IsNullOrEmpty(field.Text), "ошибка связки и очистка поля");
+                Capture(editor, "key-error");
+                Click(Find(editor, "Заменить", index));
+                field = editor.GetVisualDescendants().OfType<TextBox>().Single();
+                field.Text = "fixture-replacement";
+                Click(Find(editor, "Заменить ключ"));
+            }
             await UntilAsync(() => Has(editor, "Ключ сохранён"));
             Require(string.IsNullOrEmpty(field.Text), "ввод остался после сохранения");
             Click(Find(editor, "Удалить", index));
@@ -206,12 +219,15 @@ internal static class DashboardTests {
             await UntilAsync(() => Has(editor, "Ключ сохранён") && !Has(editor, "Нет ключа"));
         }
         if (CheckTimeout) {
+            window.Title = "AMI · Идёт автоматическая проверка";
+            editor.Title = "Ключи · Проверка AMI · Окно закроется само через 2 минуты";
             Click(Find(editor, "Заменить"));
             var draft = editor.GetVisualDescendants().OfType<TextBox>().Single();
             draft.Text = "fixture-unsaved";
-            await Task.Delay(KeyTransport.Lifetime - TimeSpan.FromSeconds(5));
-            Require(editor.IsVisible, "окно закрылось раньше срока");
-            await Task.Delay(TimeSpan.FromSeconds(6));
+            // измеряем момент закрытия, таймер проверки может проснуться позже своего срока
+            TimeSpan elapsed = await closed.Task.WaitAsync(KeyTransport.Lifetime + TimeSpan.FromSeconds(12));
+            Console.WriteLine($"locked-ms={elapsed.TotalMilliseconds:F0}");
+            Require(elapsed >= KeyTransport.Lifetime, "окно закрылось раньше срока");
             Require(!editor.IsVisible && string.IsNullOrEmpty(draft.Text), "истёк срок доступа");
             window.OpenKeys();
             await UntilAsync(() => window.Editor is { IsVisible: true });

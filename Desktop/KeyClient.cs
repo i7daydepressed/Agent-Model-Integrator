@@ -35,7 +35,7 @@ internal sealed class KeyClient(Stream stream) : IDisposable {
             }
         }
 
-        byte[] reply = new byte[KeyTransport.HeaderSize];
+        byte[] reply = new byte[KeyReceipt.Size];
         try {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(65));
             await stream.ReadExactlyAsync(reply, timeout.Token).ConfigureAwait(false);
@@ -54,7 +54,9 @@ internal sealed class KeyClient(Stream stream) : IDisposable {
                     return KeyReceipt.Denied;
                 }
                 ticket = id;
-                return new(outcome, cloud, sber);
+                KeyProblem cloudProblem = KeyProblem.Read(reply.AsSpan(KeyReceipt.CloudProblemOffset));
+                KeyProblem sberProblem = KeyProblem.Read(reply.AsSpan(KeyReceipt.SberProblemOffset));
+                return new(outcome, cloud, sber, cloudProblem, sberProblem);
             }
         } catch (Exception) {
             Dispose();

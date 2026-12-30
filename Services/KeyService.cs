@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Ami.Configuration;
 using Ami.Dto;
+using Ami.Exceptions;
 
 namespace Ami.Services;
 
@@ -89,9 +90,9 @@ internal sealed class KeyService(
             }
             bool remove = action is KeyAction.RemoveCloud or KeyAction.RemoveSber;
             bool add = action is KeyAction.AddCloud or KeyAction.AddSber;
-            KeySlot slot = registry.InspectSlot(provider);
+            KeySlot slot = registry.InspectSlot(provider, out KeyProblem problem);
             if (slot != (add ? KeySlot.Empty : KeySlot.Stored)) {
-                return Describe(KeyOutcome.Changed);
+                return Describe(KeyOutcome.Changed, provider, problem);
             }
             if (remove != (value.Length == 0) || value.Any(b => b > 127)) {
                 return Describe(KeyOutcome.Invalid);
@@ -107,22 +108,39 @@ internal sealed class KeyService(
                     registry.ReplaceKey(provider, key);
                 }
             } catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException) {
-                return Describe(KeyOutcome.Failed);
+                KeyProblem failure = error is KeyStorageException storage ? storage.Problem
+                    : new KeyProblem(remove ? KeyStage.Delete : add ? KeyStage.Add : KeyStage.Update);
+                return Describe(KeyOutcome.Failed, provider, failure);
             }
-            return Describe(KeyOutcome.Saved);
+            // подтверждаем запись только после повторного чтения этой редакции
+            KeyReceipt result = Describe(KeyOutcome.Saved);
+            KeySlot actual = provider == "cloudru" ? result.Cloud : result.Sber;
+            KeySlot expected = remove ? KeySlot.Empty : KeySlot.Stored;
+            return actual == expected ? result : result with { Outcome = KeyOutcome.Failed };
         }
     }
 
-    private KeyReceipt Describe(KeyOutcome outcome) {
-        return new(outcome, registry.InspectSlot("cloudru"), registry.InspectSlot("sber"));
+    private KeyReceipt Describe(KeyOutcome outcome, string? provider = null, KeyProblem problem = default) {
+        KeySlot cloud = registry.InspectSlot("cloudru", out KeyProblem cloudProblem);
+        KeySlot sber = registry.InspectSlot("sber", out KeyProblem sberProblem);
+        if (problem.Stage != KeyStage.None) {
+            if (provider == "cloudru") {
+                cloudProblem = problem;
+            } else if (provider == "sber") {
+                sberProblem = problem;
+            }
+        }
+        return new(outcome, cloud, sber, cloudProblem, sberProblem);
     }
 
     private async Task ReplyAsync(Stream stream, KeyReceipt receipt, CancellationToken stopping) {
-        byte[] reply = new byte[KeyTransport.HeaderSize];
+        byte[] reply = new byte[KeyReceipt.Size];
         reply[0] = (byte)receipt.Outcome;
         ticket.TryWriteBytes(reply.AsSpan(1));
         reply[17] = (byte)receipt.Cloud;
         reply[18] = (byte)receipt.Sber;
+        receipt.CloudProblem.Write(reply.AsSpan(KeyReceipt.CloudProblemOffset));
+        receipt.SberProblem.Write(reply.AsSpan(KeyReceipt.SberProblemOffset));
         try {
             await stream.WriteAsync(reply, stopping);
         } finally {

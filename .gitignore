@@ -13,6 +13,7 @@ dist/
 # Публичные материалы и архивы версий, остальные файлы остаются локальными
 /docs/*
 !/docs/AMI-monochrome-v3.svg
+!/docs/AMI-menu-bar.svg
 !/docs/AMI_gateway_comparison.md
 !/docs/v0.0.1/
 !/docs/v0.1.0/

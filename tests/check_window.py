@@ -29,7 +29,7 @@ def check(root, dll, icon):
     with providers() as (cloud, sber):
         env = dict(HOME=str(profile), CFFIXED_USER_HOME=str(profile), TMPDIR=str(profile) + "/",
                    CODEX_HOME=str(profile / ".codex"), AMI_PORT=str(port), PATH=os.defpath,
-                   DOTNET_CLI_HOME=str(profile), DOTNET_NOLOGO="1", AMI_TEST_STATE=str(state),
+                   DOTNET_CLI_HOME=str(profile), DOTNET_NOLOGO="1", AMI_TEST_STATE=str(state), AMI_TEST_KEY_ERROR="1",
                    AMI_TEST_ONLY="studio", AMI_TEST_CLOUD=str(cloud.server_port), AMI_TEST_SBER=str(sber.server_port))
         timed = os.environ.get("AMI_TEST_KEY_TIMEOUT") == "1"
         if timed:
@@ -39,7 +39,15 @@ def check(root, dll, icon):
             def expect(step):
                 timeout = 145 if timed and step == b"closed-keys" else 15
                 ready = select.select([app.stdout], [], [], timeout)[0]
-                require(ready and app.stdout.readline(100).strip() == step, "Окно AMI, этап " + step.decode())
+                value = app.stdout.readline(100).strip() if ready else b""
+                if timed and step == b"closed-keys":
+                    require(value.startswith(b"locked-ms="), "Нет отметки закрытия окна ключей")
+                    elapsed = int(value.removeprefix(b"locked-ms="))
+                    print("Время до закрытия окна ключей, мс", elapsed, flush=True)
+                    require(120000 <= elapsed <= 130000, "Окно должно закрыться автоматически через две минуты")
+                    ready = select.select([app.stdout], [], [], 12)[0]
+                    value = app.stdout.readline(100).strip() if ready else b""
+                require(value == step, "Окно AMI, этап " + step.decode())
 
             try:
                 expect(b"cancelled")
