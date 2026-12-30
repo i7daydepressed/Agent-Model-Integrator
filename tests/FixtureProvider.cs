@@ -9,6 +9,7 @@ internal sealed class FixtureProvider(
     Func<string, CancellationToken, Task<IReadOnlyList<ProviderModel>>> load) : IModelProvider {
     public string Id => transport.Id;
     public string DisplayName => transport.DisplayName;
+    public Func<CancellationToken, Task<HttpResponseMessage>>? Reply { get; set; }
     public RequestWindow? Window { get; init; }
     public ConcurrencyLimiter Places => transport.Places;
 
@@ -17,7 +18,7 @@ internal sealed class FixtureProvider(
     }
 
     public Task<HttpResponseMessage> SendAsync(string key, byte[] payload, CancellationToken cancellation) {
-        return transport.SendAsync(key, payload, cancellation);
+        return Reply?.Invoke(cancellation) ?? transport.SendAsync(key, payload, cancellation);
     }
 
     public void Dispose() => transport.Dispose();

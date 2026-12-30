@@ -38,7 +38,12 @@ def check(root, dll, icon):
                 require(ready and app.stdout.readline(100).strip() == step, "Окно AMI, этап " + step.decode())
 
             try:
+                expect(b"cancelled")
+                require(not cloud.calls and not sber.calls, "Отмена до отправки обратилась к провайдеру")
+                sber.mode = "probe"
+                app.stdin.write(b"continue\n")
                 expect(b"first")
+                require(not cloud.calls and sber.calls == [(SBER37, "probe", 0)], "Подмена модели проверки")
                 require(cloud.reads == 2 and sber.reads == 2, "Одна загрузка каталогов при старте и одна по кнопке")
                 route = prefix(state)
 
@@ -71,7 +76,7 @@ def check(root, dll, icon):
                     app.kill()
                     app.wait(timeout=5)
         require(cloud.reads == 2 and sber.reads == 2, "Лишнее обновление каталогов")
-        require(len(cloud.calls) == 2 and len(sber.calls) == 3, "Лишняя отправка из окна")
+        require(len(cloud.calls) == 2 and len(sber.calls) == 4, "Лишняя отправка из окна")
     check_free(port)
     print("PASS  Окно Avalonia, обновление, разрешение, скрытие окна, 429, отказ ключа и восстановление")
     return profile

@@ -203,11 +203,11 @@ class Catalog:
 
 
 @contextmanager
-def catalog_service(dll, state, cloud, sber, only=None, *, eof=False):
+def catalog_service(dll, state, cloud, sber, only=None, *, eof=False, port=None):
     """Запустить службу в отдельном состоянии и вернуть port, route, catalog() и command()."""
     state = Path(state).resolve()
     home = str(state.parent)
-    port = free_port()
+    port = port or free_port()
     env = dict(HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home + "/", PATH=os.defpath,
                DOTNET_CLI_HOME=home, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1",
                AMI_TEST_STATE=str(state), AMI_PORT=str(port), AMI_TEST_CLOUD=str(cloud.server_port),

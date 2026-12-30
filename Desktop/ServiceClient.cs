@@ -117,9 +117,9 @@ internal sealed class ServiceClient : IDisposable {
                 }
                 run.RequestId = id;
                 run.Pending = pending;
-                run.Reloading = command == "reload";
+                run.Cancellable = command == "reload" || command.StartsWith("probe-", StringComparison.Ordinal);
             }
-            using var timeout = new CancellationTokenSource(command == "reload" ? TimeSpan.FromSeconds(15) : StatusDelay);
+            using var timeout = new CancellationTokenSource(run.Cancellable ? TimeSpan.FromSeconds(20) : StatusDelay);
             await SendAsync(run, id + ":" + command, timeout.Token).ConfigureAwait(false);
             return await pending.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
         } catch (Exception error) when (error is IOException or InvalidOperationException or OperationCanceledException) {
@@ -129,18 +129,18 @@ internal sealed class ServiceClient : IDisposable {
             lock (gate) {
                 run.RequestId = null;
                 run.Pending = null;
-                run.Reloading = false;
+                run.Cancellable = false;
             }
             run.CommandGate.Release();
         }
     }
 
-    public async Task CancelReloadAsync() {
+    public async Task CancelOperationAsync() {
         ServiceSession? run;
         string? id;
         lock (gate) {
             run = session;
-            if (run is null || !run.Reloading || run.StopRequested) {
+            if (run is null || !run.Cancellable || run.StopRequested) {
                 return;
             }
             id = run.RequestId;

@@ -45,8 +45,8 @@ internal sealed class ServiceChannel(
                         return;
                     }
                     next = input.ReadLineAsync(stopping).AsTask();
-                    if (command.EndsWith(":reload", StringComparison.Ordinal) &&
-                        incoming == "cancel-" + command.Split(':')[0]) {
+                    if (command.Length > 33 && command[32] == ':' &&
+                        Cancellable(command[33..]) && incoming == "cancel-" + command[..32]) {
                         await operation.CancelAsync();
                     } else {
                         queue.Enqueue(incoming);
@@ -61,6 +61,10 @@ internal sealed class ServiceChannel(
         } catch (OperationCanceledException) when (stopping.IsCancellationRequested) {
             return;
         }
+    }
+
+    private static bool Cancellable(string command) {
+        return command == "reload" || command.StartsWith("probe-", StringComparison.Ordinal);
     }
 
     private async Task ExecuteAsync(string command, CancellationToken cancellation) {
@@ -92,7 +96,7 @@ internal sealed class ServiceChannel(
                 Report(await handle(command, cancellation) ? "ready" : "invalid_command");
             }
         } catch (OperationCanceledException) when (cancellation.IsCancellationRequested) {
-            if (dashboard is not null && command == "reload") {
+            if (dashboard is not null && Cancellable(command)) {
                 DashboardSnapshot snapshot = await dashboard.RunAsync("dashboard", CancellationToken.None);
                 ReportDashboard(requestId, snapshot with { Outcome = "cancelled" });
             }

@@ -62,6 +62,7 @@ class DistributionTests(unittest.TestCase):
             "tests/check_quota.py",
             "tests/probe_limits_codex.py",
             "tests/probe_catalog_codex.py",
+            "tests/probe_selection_codex.py",
             "tests/check_service.py",
             "tools/connect_codex.py",
             "tools/upgrade.py",

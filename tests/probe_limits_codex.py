@@ -76,6 +76,9 @@ class LimitProvider(Provider):
         mock.records.append(dict(time=time.monotonic(), status=status,
                                  digest=hashlib.sha256(canonical).digest(), result=result_ok,
                                  tool_declared=declared))
+        if mode == "slow":
+            mock.waiting.set()
+            require(mock.release.wait(8), "Второй чат не завершился за время ожидания")
         if status != 200:
             body = json.dumps(dict(error=dict(code="rate_limit_exceeded", message="fixture-private"),
                                    key=mock.key)).encode()
@@ -139,6 +142,11 @@ class LimitRpc(Rpc):
             self.notes.append(message)
 
     def new_turn(self, cwd, mock, tool=False, interrupt=False):
+        self.notes.clear()
+        thread, turn = self.begin(cwd, mock, tool)
+        return self.finish(thread, turn, mock, interrupt)
+
+    def begin(self, cwd, mock, tool=False):
         self.tool_thread = None
         self.executions = 0
         slug = mock.slugs[mock.primary]
@@ -151,10 +159,12 @@ class LimitRpc(Rpc):
         thread = start["thread"]["id"]
         if tool:
             self.tool_thread = thread
-        self.notes.clear()
         turn = self.call("turn/start", {"threadId": thread, "model": slug, "effort": "none",
                          "input": [{"type": "text", "text": "probe-" + mock.provider + " synthetic fixture",
                                     "text_elements": []}]})["turn"]
+        return thread, turn
+
+    def finish(self, thread, turn, mock, interrupt=False):
         cursor = 0
         deadline = time.monotonic() + 50
         interrupted = False
@@ -265,6 +275,39 @@ def scenario(client, cwd, mock, mode):
                 observed_s=round(time.monotonic() - rows[0]["time"], 3), **turn)
 
 
+def parallel(client, cwd, cloud, sber, mode):
+    client.notes.clear()
+    cloud.mode, sber.mode = mode, "ready"
+    cloud.start, sber.start = len(cloud.records), len(sber.records)
+    cloud.release.clear()
+    cloud.waiting.clear()
+    first, turn = client.begin(cwd, cloud)
+    try:
+        if mode == "slow":
+            require(cloud.waiting.wait(4), "Первый чат не начал запрос")
+        else:
+            deadline = time.monotonic() + 5
+            while not any(note["method"] == "error" and note["params"].get("threadId") == first
+                          and note["params"].get("willRetry") is True for note in client.notes):
+                client.notice(client.receive(deadline))
+        second, other = client.begin(cwd, sber)
+        require(first != second, "Совпали номера чатов")
+        reply = client.finish(second, other, sber)
+        require(reply["status"] == "completed" and reply["reply"], "Второй чат не получил свой ответ")
+    finally:
+        cloud.release.set()
+    result = client.finish(first, turn, cloud)
+    left, right = cloud.records[cloud.start:], sber.records[sber.start:]
+    require(result["status"] == "completed" and result["reply"] and len(right) == 1 and right[0]["status"] == 200,
+            "После выбора в другом чате изменился результат")
+    require([item["status"] for item in left] == ([200] if mode == "slow" else [429, 200])
+            and left[0]["time"] < right[0]["time"], "Неверный порядок запросов двух чатов")
+    if mode == "recover":
+        require(right[0]["time"] < left[1]["time"] and left[0]["digest"] == left[1]["digest"],
+                "Повтор изменился или второй чат ждал первого")
+    return dict(case="parallel-" + mode, statuses=[row["status"] for row in left], second=200)
+
+
 def probe(dll, binary):
     with tempfile.TemporaryDirectory(prefix="ami-limits-codex-") as directory, providers() as (cloud, sber):
         root = Path(directory).resolve()
@@ -283,6 +326,9 @@ def probe(dll, binary):
             with app(command, options) as client:
                 require(cloud.slugs[cloud.primary] in client.models() and sber.slugs[sber.primary] in client.models(),
                         "Каталог двух подключений")
+                for mode in ("slow", "recover"):
+                    outcome = parallel(client, options["cwd"], cloud, sber, mode)
+                    print(json.dumps(dict(version=version.group(1), **outcome)), flush=True)
                 for mock, mode in ((cloud, "no-header"), (sber, "ready"), (cloud, "invalid"),
                                    (cloud, "recover"), (sber, "persistent"), (cloud, "ready"),
                                    (cloud, "cancel"), (sber, "tool"), (sber, "tool-persistent")):

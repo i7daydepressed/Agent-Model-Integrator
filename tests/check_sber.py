@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager, ExitStack
 import http.server
 import json
+import re
 from pathlib import Path
 import select
 import tempfile
@@ -92,9 +93,21 @@ class Provider(http.server.BaseHTTPRequestHandler):
         allowed = SBER_MODELS if mock.provider == "sber" else (MODEL,)
         require(data["model"] in allowed and data["stream"] is True and "reasoning_effort" not in data,
                 "Исходная модель или параметры генерации")
+        if mock.mode == "probe":
+            require(set(data) == {"model", "messages", "stream", "stream_options", "max_tokens"}
+                    and data["max_tokens"] == 64 and data["stream_options"] == {"include_usage": True},
+                    "Лишние поля проверки доступа")
+            messages = data["messages"]
+            require(len(messages) == 2 and messages[0]["role"] == "system"
+                    and messages[1] == dict(role="user", content="Ответь только числом. Сколько будет 17 + 26?"),
+                    "История в проверке доступа")
+            return data
         if mock.mode == "codex":
             messages = json.dumps(data["messages"])
             require(marker(mock) in messages and marker(mock.other) not in messages, "Провайдер получил чужой ход")
+            if hasattr(mock, "expected_markers"):
+                observed = set(re.findall(r"ami-case-[A-D]-[1-3]", messages))
+                require(observed == mock.expected_markers, "Смешение или потеря истории чатов")
             require(data.get("stream_options") == {"include_usage": True}, "Не запрошена статистика")
             return data
         require(data.get("stream_options") == {"include_usage": True} and data.get("max_tokens") == 64,

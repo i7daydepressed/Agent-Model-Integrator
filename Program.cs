@@ -11,6 +11,10 @@ internal static class Program {
             return await ManagedService.RunAsync();
         }
 
+        if (args is ["catalog", ..] or ["ask", ..]) {
+            return await ModelCommands.RunAsync(args);
+        }
+
         string stage = "port";
         try {
             if (OperatingSystem.IsLinux() && Environment.IsPrivilegedProcess) {

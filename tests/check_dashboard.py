@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import select
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -22,7 +24,7 @@ from check_service import ALIAS, MODEL, request, require
 
 PROVIDER_FIELDS = {"id", "name", "status", "refreshedAt", "deferred", "keyRejected", "models", "total"}
 MODEL_FIELDS = {"id", "name", "available", "verified", "answeredAt", "error", "retryAt", "search", "token",
-                "suspended", "unavailableReason"}
+                "suspended", "unavailableReason", "probeEffort"}
 
 
 def utc(value):
@@ -68,7 +70,7 @@ class Control:
         else:
             expected = dict(service.initial, configured=bool(service.enabled))
         require(reply == expected, "Изменён экземпляр или статус дочерней службы")
-        require(not network or name == "reload", "Сетевое действие только на reload")
+        require(not network or name == "reload" or name.startswith("probe-"), "Неизвестное сетевое действие")
         if not network:
             require(before == counts(*self.receivers), "Чтение или галочка вызвали сеть")
         self.validate(dashboard, outcome)
@@ -105,6 +107,8 @@ class Control:
                         and (model["available"] or not model["verified"])
                         and (not model["suspended"] or model["search"])
                         and (model["unavailableReason"] is None) == model["available"], "Поля модели панели")
+                require((model["probeEffort"] in ("none", "minimal", "low", "medium", "high", "xhigh"))
+                        if model["available"] else model["probeEffort"] is None, "Усилие проверки доступа")
                 models.add(model["id"])
                 utc(model["answeredAt"])
                 utc(model["retryAt"])
@@ -557,9 +561,111 @@ def connection_permissions(dll, root):
         print(f"PASS  перезапуск и замена ключа, вызовов моделей={model.calls}, поисков={search.calls}")
 
 
+def access_checks(dll, root):
+    with check_catalog.providers() as (cloud, sber), \
+            check_catalog.catalog_service(dll, root / "access", cloud, sber) as service:
+        control = Control(service, cloud, sber)
+        initial = control.command()
+        row = card(initial, "cloudru", MODEL)
+        require(row["probeEffort"] == "none" and card(initial, "sber", check_catalog.OFFLINE)["token"] is None,
+                "Выбор усилия или недоступная модель")
+        command = "probe-" + row["token"]
+        checked = control.command(command, network=True)
+        accepted(card(checked, "cloudru", MODEL))
+        control.command(command, "stale")
+        control.command("probe-" + uuid.uuid4().hex, "stale")
+        outdated = card(checked, "sber", check_catalog.HIGH)
+        current = control.command("reload", network=True)
+        control.command("probe-" + outdated["token"], "stale")
+        high = card(current, "sber", check_catalog.HIGH)
+        require(high["probeEffort"] == "high", "Доступен только high")
+        checked = control.command("probe-" + high["token"], network=True)
+        accepted(card(checked, "sber", check_catalog.HIGH))
+        require(cloud.calls == [(MODEL, "none")] and sber.calls == [(check_catalog.HIGH, "high")],
+                "Повтор или подмена модели при проверке")
+        sber.mode = "timeout"
+        sber.waiting.clear()
+        sber.cancelled.clear()
+        sber.release.clear()
+        request_id = uuid.uuid4().hex
+        token = card(checked, "sber", check_catalog.PLAIN)["token"]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(control.command, "probe-" + token, "cancelled", network=True, request_id=request_id)
+            try:
+                require(sber.waiting.wait(3), "Проверка не дошла до имитатора")
+                service.child.stdin.write(("cancel-" + request_id + "\n").encode())
+                future.result(timeout=5)
+                require(sber.cancelled.wait(2), "Проверка продолжилась после отмены")
+            finally:
+                sber.release.set()
+        for failure in (429, "bad-media", 401):
+            sber.mode = failure
+            token = card(control.command(), "sber", check_catalog.PLAIN)["token"]
+            failed = control.command("probe-" + token, "probe_failed", network=True)
+            state = card(failed, "sber", check_catalog.PLAIN)
+            require(not state["verified"] and state["error"], "Отказ выдан за подтверждение")
+            if failure == 429:
+                require(state["error"] == "provider_limit", "Не распознан лимит")
+            accepted(card(failed, "cloudru", MODEL))
+        require(entry(failed, "sber")["keyRejected"] and len(sber.calls) == 5 and len(cloud.calls) == 1,
+                "Проверка доступа смешала ключи или повторила запрос")
+        print("PASS  проверка доступа, none и high, устаревшая строка, отмена, 429, неверный ответ и 401")
+
+
+def model_commands(dll, root):
+    home = root / "cli"
+    state = home / "Library/Application Support/Agent Model Integrator"
+    state.parent.mkdir(mode=0o700, parents=True)
+    with check_catalog.providers() as (cloud, sber), \
+            check_catalog.catalog_service(dll, state, cloud, sber) as service:
+        env = dict(HOME=str(home), CFFIXED_USER_HOME=str(home), AMI_PORT=str(service.port), TMPDIR=str(home) + "/",
+                   PATH=os.defpath, DOTNET_CLI_HOME=str(home), DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
+
+        def run(*args, ok=True, question="fixture-question"):
+            result = subprocess.run([shutil.which("dotnet"), Path(dll).with_name("ami.dll"), *args],
+                                    cwd=home, env=env, input=question, capture_output=True, text=True, timeout=12)
+            require(result.returncode == (0 if ok else 1), "Код завершения команды AMI")
+            check_catalog.safe([result.stdout, result.stderr], service)
+            if ok:
+                require(not result.stderr, "Лишняя диагностика CLI")
+                return json.loads(result.stdout)
+            require(not result.stdout and "AMI:" in result.stderr and "fixture-question" not in result.stderr,
+                    "Содержимое отказа CLI")
+            return result.stderr
+
+        with request(service.port, service.route + "/catalog") as response:
+            require(run("catalog") == json.load(response), "Расхождение каталога HTTP и CLI")
+        for mock, level in ((cloud, "none"), (sber, "high")):
+            mock.reply = mock.provider + "-answer"
+            model = check_catalog.PLAIN if mock is cloud else check_catalog.HIGH
+            result = run("ask", mock.provider, model, level)
+            require(result["status"] == "completed" and result["output"][0]["content"][0]["text"] == mock.reply
+                    and mock.calls == [(model, level)], "Выбран другой маршрут CLI")
+        run("ask", "sber", check_catalog.PLAIN, "none")
+        for level in ("none", "high"):
+            run("ask", "sber", sber.models[0]["id"], level)
+            require(sber.calls[-1] == (sber.models[0]["id"], level), "CLI потерял уровень модели")
+        before = counts(cloud, sber)
+        for provider, model, level in (("missing", MODEL, "none"), ("sber", "unknown", "none"),
+                                       ("cloudru", check_catalog.OFFLINE, "none"), ("sber", check_catalog.HIGH, "none")):
+            run("ask", provider, model, level, ok=False)
+        run("ask", "sber", check_catalog.PLAIN, "none", ok=False, question="")
+        run("ask", "sber", check_catalog.PLAIN, ok=False)
+        require(before == counts(cloud, sber), "Лишняя отправка CLI при отказе")
+        cloud.mode = 429
+        require("429" in run("ask", "cloudru", MODEL, "none", ok=False), "CLI скрыл ограничение")
+        service.command("remove-sber")
+        run("ask", "sber", check_catalog.PLAIN, "none", ok=False)
+        require(len(cloud.calls) == 2 and len(sber.calls) == 4 and sber.calls[1] == (check_catalog.PLAIN, "none"),
+                "Скрытая отправка или подмена CLI")
+        print("PASS  команды catalog и ask, совпадающие ID, неверный выбор, лимит и удаление ключа")
+
+
 def run(dll):
     with tempfile.TemporaryDirectory(prefix="ami-dashboard-") as folder:
         root = Path(folder).resolve()
+        access_checks(dll, root)
+        model_commands(dll, root)
         regular(dll, root)
         cancel_reload(dll, root)
         paged(dll, root)

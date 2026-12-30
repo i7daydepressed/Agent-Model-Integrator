@@ -5,6 +5,7 @@ using Ami.Api;
 using Ami.Clients;
 using Ami.Configuration;
 using Ami.Dto;
+using Ami.Exceptions;
 using Ami.Mappers;
 
 namespace Ami.Services;
@@ -55,6 +56,45 @@ internal sealed class ResponseService : IDisposable {
         }
         var identity = new ModelIdentity(route.Selection.ProviderId, route.Selection.ModelId);
         SearchContext? turn = connection.Searches.Begin(headers, alias, identity);
+        var result = await RespondSelectedAsync(connection, route, request, response, alias, turn, cancellation, interrupted);
+        return result.Error;
+    }
+
+    // проверка идет через те же очереди и разбор ответа, без чата и поискового канала
+    internal async Task<bool> CheckAccessAsync(SelectedRoute route, CancellationToken cancellation) {
+        if (connection is null) {
+            return false;
+        }
+        var question = new JsonObject {
+            ["model"] = route.Model.Id,
+            ["input"] = DashboardModel.ProbeQuestion,
+            ["max_output_tokens"] = 64
+        };
+        var sink = new DefaultHttpContext();
+        sink.Response.Body = Stream.Null;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        try {
+            var result = await RespondSelectedAsync(connection, route, question, sink.Response,
+                route.Model.Id, null, deadline.Token, cancellation);
+            return result.Completed && result.Error is null;
+        } catch (Exception error) when (error is OperationCanceledException or IOException or HttpRequestException or
+            InvalidDataException or ProviderReplyException or RequestValidationException) {
+            cancellation.ThrowIfCancellationRequested();
+            return false;
+        }
+    }
+
+    private async Task<(GatewayError? Error, bool Completed)> RespondSelectedAsync(
+        ManagedConnection connection,
+        SelectedRoute route,
+        JsonObject request,
+        HttpResponse response,
+        string alias,
+        SearchContext? turn,
+        CancellationToken cancellation,
+        CancellationToken interrupted) {
+        var identity = new ModelIdentity(route.Selection.ProviderId, route.Selection.ModelId);
         var options = new ChatAdapterOptions(alias, route.Model.Id, route.Model.CacheConvention,
             route.Selection.Effort, route.Model.SupportsTools, route.Provider.Protocol);
         GatewayError? failure = null;
@@ -69,7 +109,7 @@ internal sealed class ResponseService : IDisposable {
 
             failure = await ExecuteAsync(request, response, options, route.Provider.Places, Send,
                 turn, cancellation, interrupted, route.Provider, completed => success = completed);
-            return failure;
+            return (failure, success);
         } catch (Exception error) {
             failure = GatewayError.FromException(error);
             throw;

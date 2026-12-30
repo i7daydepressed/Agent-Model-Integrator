@@ -138,8 +138,8 @@ class Rpc:
                 return message["result"]
             self.notice(message)
 
-    def models(self):
-        page = self.call("model/list", {"cursor": None, "limit": 100, "modelProvider": "ami"})
+    def models(self, provider="ami"):
+        page = self.call("model/list", {"cursor": None, "limit": 100, "modelProvider": provider})
         rows = [row for row in page["data"] if not row.get("hidden")]
         require(page.get("nextCursor") is None, "Unexpected catalog pagination")
         require(len(rows) == len({row["model"] for row in rows}), "Duplicate Codex slugs")
@@ -153,9 +153,11 @@ class Rpc:
                                           "config": {"model_reasoning_effort": effort}})
         require(start.get("model") == slug and start.get("modelProvider") == "ami",
                 "Thread model")
-        thread = start["thread"]["id"]
+        self.message(start["thread"]["id"], marker, reply, model=slug, effort=effort)
+
+    def message(self, thread, marker, reply, **choice):
         self.notes.clear()
-        turn = self.call("turn/start", {"threadId": thread, "model": slug, "effort": effort,
+        turn = self.call("turn/start", {"threadId": thread, **choice,
                                        "input": [{"type": "text", "text": marker, "text_elements": []}]})["turn"]
         cursor = 0
         end = time.monotonic() + 45

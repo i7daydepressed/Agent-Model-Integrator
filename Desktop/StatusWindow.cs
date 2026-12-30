@@ -29,6 +29,8 @@ internal sealed class StatusWindow : Window {
     private int section;
     private bool working;
     private bool loading;
+    private bool probing;
+    private string? pendingCheck;
     private ServiceStatus? previous;
     public bool AllowClose { get; set; }
 
@@ -36,7 +38,7 @@ internal sealed class StatusWindow : Window {
         this.service = service;
         profiles = new ProfilePanel(() => service.Status);
         profiles.Applied += UpdateProfiles;
-        dashboard = new DashboardPanel(command => _ = ChangeAsync(command));
+        dashboard = new DashboardPanel(command => _ = ChangeAsync(command), ConfirmAccess);
         Title = "Agent Model Integrator";
         Icon = icon;
         Width = 900;
@@ -49,7 +51,7 @@ internal sealed class StatusWindow : Window {
         exit = ActionButton("Выйти из AMI", quit);
         reload = ActionButton("Обновить каталог", () => _ = ChangeAsync("reload"));
         reload.Classes.Add("accent");
-        cancel = ActionButton("Отменить загрузку", () => _ = service.CancelReloadAsync());
+        cancel = ActionButton("Отменить загрузку", () => _ = service.CancelOperationAsync());
         sections = [
             Navigation("Подключения", 0, "M3 4H17V10H3Z M3 14H17V20H3Z M6 7H8 M6 17H8"),
             Navigation("Профили Codex", 1, "M7 6L2 12L7 18 M15 6L20 12L15 18 M13 4L9 20"),
@@ -70,6 +72,12 @@ internal sealed class StatusWindow : Window {
             if (!AllowClose) {
                 args.Cancel = true;
                 profiles.Reset();
+                if (pendingCheck is not null) {
+                    Select(0);
+                }
+                if (!working) {
+                    notice.Text = "";
+                }
                 Hide();
             }
         };
@@ -152,6 +160,7 @@ internal sealed class StatusWindow : Window {
     public void OpenKeys() => Select(2);
 
     private void Select(int index) {
+        pendingCheck = null;
         if (index != section) {
             profiles.Reset();
         }
@@ -174,6 +183,47 @@ internal sealed class StatusWindow : Window {
         UpdateActions();
     }
 
+    private void ConfirmAccess(DashboardProvider provider, DashboardModel model) {
+        if (working || pendingCheck is not null || model.Token is not string token || !model.Available) {
+            return;
+        }
+        pendingCheck = token;
+        title.Text = "Проверка доступа";
+        detail.Text = "AMI отправит один короткий запрос. Провайдер может взять плату за запрос и ответ.";
+        notice.Text = "";
+        var confirm = ActionButton("Отправить запрос", () => {
+            if (pendingCheck == token) {
+                Select(0);
+                _ = ChangeAsync("probe-" + token, $"{provider.Name} · {model.Name}");
+            }
+        });
+        confirm.Classes.Add("accent");
+        var back = ActionButton("Отмена", () => Select(0));
+        var buttons = new StackPanel {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            Children = { confirm, back }
+        };
+        var preview = new StackPanel {
+            Spacing = 12,
+            Children = {
+                Label(provider.Name, 16, Ink, true),
+                Label(model.Name, 16, Ink, true),
+                Label($"ID модели · {model.Id}", 13, Muted),
+                Label($"Уровень усилия · {model.ProbeEffort}", 13, Muted),
+                Label($"Вопрос · «{DashboardModel.ProbeQuestion}»", 14),
+                Label("История чата и инструменты не передаются. Выбор модели в Codex сохранится.", 13, Muted),
+                buttons
+            }
+        };
+        Border card = Card(preview);
+        card.VerticalAlignment = VerticalAlignment.Top;
+        scroll.Content = card;
+        scroll.Offset = Vector.Zero;
+        UpdateActions();
+        back.Focus();
+    }
+
     public void RefreshProfiles() {
         if (section == 1) {
             UpdateProfiles();
@@ -186,28 +236,38 @@ internal sealed class StatusWindow : Window {
 
     private void UpdateActions() {
         bool ready = service.Status.State == ServiceState.Ready;
-        reload.IsVisible = section == 0 && ready && !loading;
+        reload.IsVisible = section == 0 && ready && !loading && !probing && pendingCheck is null;
         reload.IsEnabled = !working && service.Status.Configured == true;
-        cancel.IsVisible = loading;
+        cancel.IsVisible = loading || probing;
+        cancel.Content = probing ? "Отменить проверку" : "Отменить загрузку";
         dashboard.IsEnabled = ready && !working;
         refresh.IsEnabled = !working && service.Status.State is not (ServiceState.Stopping or ServiceState.StopTimeout);
         notice.IsVisible = !string.IsNullOrEmpty(notice.Text);
     }
 
-    private async Task ChangeAsync(string command) {
+    private async Task ChangeAsync(string command, string? target = null) {
         if (working || service.Status.State != ServiceState.Ready) {
             return;
         }
         working = true;
         loading = command == "reload";
-        notice.Text = loading ? "Запрашиваем списки моделей у подключённых провайдеров…" : "";
+        probing = command.StartsWith("probe-", StringComparison.Ordinal);
+        notice.Foreground = Warning;
+        notice.Text = probing ? "Проверяем доступ к модели…" :
+            loading ? "Запрашиваем списки моделей у подключённых провайдеров…" : "";
         UpdateActions();
         bool success = await service.RequestAsync(command);
-        working = loading = false;
+        bool wasProbe = probing;
+        working = loading = probing = false;
         UpdateStatus(service.Status, service.HasSession);
-        notice.Text = service.Status.Dashboard?.Outcome switch {
+        string? outcome = service.Status.Dashboard?.Outcome;
+        notice.Foreground = success && wasProbe && outcome == "ok" ? Accent : Warning;
+        notice.Text = outcome switch {
             "stale" => "Список изменился. Проверьте модель и повторите действие.",
+            "cancelled" when wasProbe => "Проверка остановлена. Уже отправленный запрос мог быть учтён провайдером.",
             "cancelled" => "Обновление отменено.",
+            "probe_failed" => "Доступ не подтверждён. Проверьте состояние модели ниже.",
+            "ok" when wasProbe && success => $"Модель ответила · {target}. Время ответа обновлено.",
             "failed" => "Изменение не сохранено. Проверьте доступ к настройкам и повторите действие.",
             _ when !success => "Нет подтверждения от службы. Проверьте состояние перед повтором.",
             _ => ""
@@ -236,14 +296,22 @@ internal sealed class StatusWindow : Window {
         bool ready = current.State == ServiceState.Ready;
         state.Foreground = ready ? Accent : Ink;
         version.Text = ready ? $"Версия службы {current.Version?.Split('+', 2)[0]}" : "Версия неизвестна";
-        if (previous?.State != current.State) {
+        if (previous?.State != current.State || (!working && previous?.Dashboard != current.Dashboard)) {
             notice.Text = "";
         }
         profiles.Update(ready);
         if (section == 1 && previous?.State != current.State) {
             UpdateProfiles();
         }
-        detail.Text = Description(current);
+        if (pendingCheck is not null && current.Dashboard?.Providers.Any(provider =>
+            provider.Models.Any(row => row.Available && row.Token == pendingCheck)) != true) {
+            Select(0);
+            notice.Foreground = Warning;
+            notice.Text = "Список изменился. Выберите модель заново.";
+        }
+        if (pendingCheck is null) {
+            detail.Text = Description(current);
+        }
         dashboard.ShowSnapshot(current.Dashboard);
         if (section == 2) {
             UpdateKeys(current.Dashboard);

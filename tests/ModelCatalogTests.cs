@@ -149,9 +149,34 @@ internal static class ModelCatalogTests {
         Require(connection.Send(previous, [], default) is null);
         Require(connection.Select(request, alias).Route is SelectedRoute next && next.Revision != previous.Revision);
         Require(!registry.RecordProbe(extra, revision, true));
+        await CheckChangedKeyAsync(connection, settings, clients[2], extra);
         registry.RemoveKey("example");
         Require(Extra().Status == CatalogStatus.NoKey && connection.Select(request, alias).Route is null);
         Require(catalog.ListModels().Count == 2 && connection.Configured);
+    }
+
+    // старый ответ 401 не должен пометить новый ключ как отклоненный
+    private static async Task CheckChangedKeyAsync(
+        ManagedConnection connection, GatewaySettings settings, FixtureProvider provider, ModelIdentity identity) {
+        using var responses = new ResponseService(settings, connection);
+        var dashboard = new DashboardService(connection, responses);
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Reply = cancellation => {
+            sent.SetResult();
+            return pending.Task.WaitAsync(cancellation);
+        };
+        DashboardSnapshot initial = await dashboard.RunAsync("dashboard", default);
+        DashboardProvider row = initial.Providers.Single(item => item.Id == identity.ProviderId);
+        string? token = row.Models.Single(item => item.Id == identity.ModelId).Token;
+        Task<DashboardSnapshot> active = dashboard.RunAsync("probe-" + token, default);
+        await sent.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        connection.Registry.ReplaceKey(identity.ProviderId, "fixture-example-replaced");
+        await connection.Catalog.RefreshAsync(identity.ProviderId, default);
+        pending.SetResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+        Require((await active).Outcome == "stale");
+        Require(!connection.Registry.KeyRejected(identity.ProviderId) && connection.Registry.LastActivity(identity) is null);
+        Require((await dashboard.RunAsync("probe-" + token, default)).Outcome == "stale");
     }
 
     private static void CheckCloudDescription(RouteSettings[] routes) {

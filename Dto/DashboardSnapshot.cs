@@ -14,7 +14,7 @@ internal sealed record DashboardSnapshot(
         if (Outcome == "unavailable") {
             return Providers is { Length: 0 } && Page == 0 && Pages == 1 && !SearchLinked;
         }
-        return Outcome is ("ok" or "failed" or "stale" or "cancelled") && Page >= 0 && Page < Pages &&
+        return Outcome is ("ok" or "probe_failed" or "failed" or "stale" or "cancelled") && Page >= 0 && Page < Pages &&
             Providers is { Length: > 0 and <= 16 } && Providers.All(provider =>
                 provider is not null && !string.IsNullOrWhiteSpace(provider.Id) &&
                 !string.IsNullOrWhiteSpace(provider.Name) && !string.IsNullOrWhiteSpace(provider.Status) &&

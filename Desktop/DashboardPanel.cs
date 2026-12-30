@@ -9,9 +9,11 @@ namespace Ami.Desktop;
 
 internal sealed class DashboardPanel : StackPanel {
     private readonly Action<string> send;
+    private readonly Action<DashboardProvider, DashboardModel> confirm;
     private DashboardSnapshot? previous;
 
-    public DashboardPanel(Action<string> send) {
+    public DashboardPanel(Action<string> send, Action<DashboardProvider, DashboardModel> confirm) {
+        this.confirm = confirm;
         this.send = send;
         Spacing = 14;
         Margin = new Thickness(0, 0, 10, 0);
@@ -153,7 +155,18 @@ internal sealed class DashboardPanel : StackPanel {
                 send($"exa-{action}-{model.Token}");
             }
         };
-        return Pair(info, search);
+        if (!model.Available || model.ProbeEffort is null || model.Token is null) {
+            return Pair(info, search);
+        }
+
+        Button check = ActionButton("Проверить доступ", () => confirm(provider, model));
+        Avalonia.Automation.AutomationProperties.SetName(check, $"Проверить доступ · {provider.Name} · {model.Id}");
+        var actions = new StackPanel {
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Children = { check, search }
+        };
+        return Pair(info, actions);
     }
 
     private static string LocalTime(DateTimeOffset value) => value.ToLocalTime().ToString("dd.MM.yyyy · HH:mm:ss");

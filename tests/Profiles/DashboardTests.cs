@@ -57,6 +57,27 @@ internal static class DashboardTests {
             Click(Boxes(window)[0]);
             await UntilAsync(() => Boxes(window)[0].IsChecked == true);
             Require(Boxes(window).Skip(1).All(box => box.IsChecked == false), "изолированное право");
+            Button[] Checks() => window.GetVisualDescendants().OfType<Button>()
+                .Where(button => button.Content is "Проверить доступ").ToArray();
+            Button Action(string name) => window.GetVisualDescendants().OfType<Button>()
+                .Single(button => button.Content as string == name);
+            Require(Checks().Length == 3, "проверка только доступных моделей");
+            Click(Checks()[2]);
+            await UntilAsync(() => Has(window, "Отправить запрос"));
+            Require(Has(window, "Sber AI Studio") && Has(window, "GigaChat-4-37B-A4B") &&
+                Has(window, "взять плату") && Has(window, "17 + 26"), "предупреждение перед отправкой");
+            Capture(window, "confirm");
+            Click(Action("Отмена"));
+            await UntilAsync(() => Checks().Length == 3);
+            await StepAsync("cancelled");
+            Click(Checks()[2]);
+            await UntilAsync(() => Has(window, "Отправить запрос"));
+            Click(Action("Отправить запрос"));
+            await UntilAsync(() => Has(window, "Модель ответила") && Boxes(window).Length == 5);
+            Require(Boxes(window)[0].IsChecked == true && Boxes(window)[2].IsChecked == false,
+                "проверка не меняет разрешения");
+            Require(service.Status.Dashboard!.Providers.Single(p => p.Id == "sber")
+                .Models.Single(row => row.Verified).Id == "GigaChat-4-37B-A4B", "проверили другую модель");
             await StepAsync("first");
             Require(await service.RequestAsync("dashboard"), "первый ответ");
             await UntilAsync(() => Has(window, "Последний ответ"));

@@ -11,4 +11,7 @@ internal sealed record DashboardModel(
     bool Search,
     string? Token,
     bool Suspended,
-    string? UnavailableReason);
+    string? UnavailableReason,
+    string? ProbeEffort) {
+    public const string ProbeQuestion = "Ответь только числом. Сколько будет 17 + 26?";
+}
