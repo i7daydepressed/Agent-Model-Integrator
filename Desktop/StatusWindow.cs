@@ -1,9 +1,11 @@
+using Ami.Configuration;
 using Ami.Dto;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using static Ami.Desktop.DashboardStyle;
 
 namespace Ami.Desktop;
@@ -20,7 +22,11 @@ internal sealed class StatusWindow : Window {
     private readonly TextBlock detail = Label("", 14, Muted);
     private readonly TextBlock notice = Label("", 13, Warning);
     private readonly TextBlock profileState = Label("", 14, Ink, true);
-    private readonly StackPanel keys = new() { Spacing = 12 };
+    private readonly MacKeyOwner sessionOwner = new();
+    private bool watching;
+    private KeyClient? keyClient;
+    private int generation;
+    internal KeyWindow? Editor { get; private set; }
     private readonly ScrollViewer scroll = new();
     private readonly ProfilePanel profiles;
     private readonly DashboardPanel dashboard;
@@ -66,11 +72,16 @@ internal sealed class StatusWindow : Window {
                     "новые настройки после перезапуска. Выбор модели остаётся в чате.", 13, Muted)
             }
         };
-        pages = [dashboard, profilePage, keys];
+        pages = [dashboard, profilePage];
+        Closed += (_, _) => {
+            LockKeys();
+            sessionOwner.Dispose();
+        };
         Content = LayoutRoot();
         Closing += (_, args) => {
             if (!AllowClose) {
                 args.Cancel = true;
+                LockKeys();
                 profiles.Reset();
                 if (pendingCheck is not null) {
                     Select(0);
@@ -157,9 +168,104 @@ internal sealed class StatusWindow : Window {
         };
     }
 
-    public void OpenKeys() => Select(2);
+    public void OpenKeys() => _ = OpenKeysAsync();
+
+    private async Task OpenKeysAsync() {
+        int current = Volatile.Read(ref generation);
+        if (Editor is not null) {
+            Editor.Activate();
+            return;
+        }
+        if (keyClient is not null || working || !IsVisible) {
+            return;
+        }
+        Select(0);
+        if (service.Keys is not KeyClient client) {
+            Warn("Для управления ключами нужна работающая служба AMI.");
+            return;
+        }
+        if (!watching) {
+            try {
+                sessionOwner.Watch(LockKeys);
+                watching = true;
+            } catch (Exception) {
+                Warn("Не удалось подключить системную защиту окна. Ключи закрыты.");
+                return;
+            }
+        }
+        if (current != Volatile.Read(ref generation)) {
+            return;
+        }
+        keyClient = client;
+        long started = TimeProvider.System.GetTimestamp();
+        bool Active() => current == Volatile.Read(ref generation) && client == service.Keys &&
+            TimeProvider.System.GetElapsedTime(started) < KeyTransport.Lifetime;
+        notice.Text = "";
+        UpdateActions();
+        detail.Text = "Подтвердите вход в «Ключи» в системном окне macOS.";
+        KeyReceipt reply = await client.RequestAsync(KeyAction.Open);
+        if (current != Volatile.Read(ref generation)) {
+            return;
+        }
+        detail.Text = Description(service.Status);
+        if (reply.Outcome != KeyOutcome.Opened || !Active() || !IsVisible) {
+            LockKeys();
+            Warn("Владелец не подтверждён или служба недоступна. Ключи закрыты.");
+            return;
+        }
+        var editor = new KeyWindow(client, reply, started, Active, () => _ = service.RequestAsync("dashboard"));
+        editor.Closed += (_, _) => {
+            if (Editor == editor) {
+                Editor = null;
+                keyClient = null;
+                _ = service.RequestAsync("dashboard", background: true);
+            }
+        };
+        Editor = editor;
+        if (Active()) {
+            editor.Show(this);
+        } else {
+            LockKeys();
+        }
+    }
+
+    private void Warn(string message) {
+        notice.Foreground = Warning;
+        notice.Text = message;
+        UpdateActions();
+    }
+
+    internal void LockKeys() {
+        // сразу обесцениваем ответ, состояние окна меняем только в потоке интерфейса
+        int current = Interlocked.Increment(ref generation);
+        if (!Dispatcher.UIThread.CheckAccess()) {
+            Dispatcher.UIThread.Post(() => CloseEditor(current), DispatcherPriority.Send);
+        } else {
+            CloseEditor(current);
+        }
+    }
+
+    private void CloseEditor(int current) {
+        if (current != Volatile.Read(ref generation)) {
+            return;
+        }
+        KeyClient? client = keyClient;
+        keyClient = null;
+        if (Editor is { } editor) {
+            editor.LockWindow();
+        } else {
+            client?.Revoke();
+        }
+        if (pendingCheck is null) {
+            detail.Text = Description(service.Status);
+        }
+    }
 
     private void Select(int index) {
+        if (index == 2) {
+            OpenKeys();
+            return;
+        }
         pendingCheck = null;
         if (index != section) {
             profiles.Reset();
@@ -172,13 +278,12 @@ internal sealed class StatusWindow : Window {
         for (int i = 0; i < sections.Length; i++) {
             sections[i].Background = i == index ? Selected : Brushes.Transparent;
         }
-        title.Text = index switch { 1 => "Профили Codex", 2 => "Ключи", _ => "Подключения" };
+        title.Text = index == 1 ? "Профили Codex" : "Подключения";
         scroll.Content = pages[index];
         scroll.Offset = Vector.Zero;
         if (section == 1) {
             UpdateProfiles();
-        } else if (section == 2) {
-            UpdateKeys(service.Status.Dashboard);
+
         }
         UpdateActions();
     }
@@ -313,8 +418,8 @@ internal sealed class StatusWindow : Window {
             detail.Text = Description(current);
         }
         dashboard.ShowSnapshot(current.Dashboard);
-        if (section == 2) {
-            UpdateKeys(current.Dashboard);
+        if (!ready && (keyClient is not null || Editor is not null)) {
+            LockKeys();
         }
         previous = current;
         refresh.Content = hasSession ? "Проверить состояние" : "Запустить службу";
@@ -323,30 +428,10 @@ internal sealed class StatusWindow : Window {
         UpdateActions();
     }
 
-    private void UpdateKeys(DashboardSnapshot? snapshot) {
-        keys.Children.Clear();
-        if (snapshot is null or { Outcome: "unavailable" }) {
-            keys.Children.Add(Label("Состояние ключей неизвестно.", 14, Muted));
-            return;
-        }
-        foreach (DashboardProvider item in snapshot.Providers) {
-            string key = item.Status switch {
-                "no_key" => "Не настроен",
-                "access_denied" => "Проверьте доступ",
-                _ when item.KeyRejected => "Ключ отклонён",
-                _ => "Настроен"
-            };
-            keys.Children.Add(Card(Pair(Label(item.Name, 16, Ink, true), Label(key, 14, Muted))));
-        }
-        keys.Children.Add(Label("Значения ключей здесь не отображаются. В этой сборке пока нельзя добавить " +
-            "или заменить ключ в AMI.", 14, Muted));
-    }
-
     private string Description(ServiceStatus current) {
         if (current.State == ServiceState.Ready) {
             return section switch {
                 1 => "Проверьте, записано ли подключение AMI для каждого клиента.",
-                2 => "Состояние подключения к системному хранилищу macOS.",
                 _ when current.Configured == false => "Пока нет подключений. Для работы нужен ключ выбранного провайдера.",
                 _ => "Модель выбирайте в чате. Галочка разрешает этой модели отправлять поисковые запросы сервису Exa до отзыва разрешения."
             };

@@ -10,6 +10,8 @@ using Avalonia.VisualTree;
 namespace Ami.Tests;
 
 internal static class DashboardTests {
+    private static bool CheckTimeout => Environment.GetEnvironmentVariable("AMI_TEST_KEY_TIMEOUT") == "1";
+
     public static void Run() {
         string home = Environment.CurrentDirectory;
         if (!OperatingSystem.IsMacOS() || Environment.IsPrivilegedProcess ||
@@ -20,8 +22,9 @@ internal static class DashboardTests {
             throw new InvalidOperationException("Требуется изолированный профиль");
         }
 
+        CheckOwnerBridge();
         AppBuilder.Configure<DesktopApplication>().UsePlatformDetect().SetupWithoutStarting();
-        using var done = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        using var done = new CancellationTokenSource(TimeSpan.FromSeconds(CheckTimeout ? 170 : 35));
         Task? check = null;
         Dispatcher.UIThread.Post(() => {
             check = CheckAsync();
@@ -32,6 +35,23 @@ internal static class DashboardTests {
             throw new TimeoutException();
         }
         check.GetAwaiter().GetResult();
+    }
+
+    // отменяем нативный запрос до запуска, диалог владельца не открывается
+    private static void CheckOwnerBridge() {
+        var api = new KeyOwnerNative();
+        var replies = new List<(long Id, int Result)>();
+        KeyOwnerNative.OwnerResult callback = (id, result) => replies.Add((id, result));
+        nint request = api.CreateRequest(17, callback);
+        Require(request != 0, "создание запроса владельца");
+        try {
+            api.CancelRequest(request);
+            api.CancelRequest(request);
+            Require(replies.Count == 1 && replies[0] == (17, 0), "отмена системной проверки");
+        } finally {
+            api.ReleaseRequest(request);
+            GC.KeepAlive(callback);
+        }
     }
 
     private static async Task CheckAsync() {
@@ -103,16 +123,17 @@ internal static class DashboardTests {
             window.Width = window.MinWidth;
             window.Height = window.MinHeight;
             await UntilAsync(() => window.ClientSize.Width <= window.MinWidth + 1);
-            window.OpenKeys();
-            await UntilAsync(() => Has(window, "Значения ключей"));
-            Capture(window, "keys");
+            await CheckKeyWindowAsync(window, service);
             await StepAsync("reject");
             Require(await service.RequestAsync("dashboard"), "статус после 401");
             await UntilAsync(() => Has(window, "Ключ отклонён"));
             Capture(window, "rejected");
             await StepAsync("recover");
             Require(await service.RequestAsync("dashboard"), "статус после восстановления доступа");
-            await UntilAsync(() => !Has(window, "Ключ отклонён") && Has(window, "Настроен"));
+            await UntilAsync(() => !Has(window, "Ключ отклонён"));
+            await EditKeysAsync(window, service);
+            Require(await service.RequestAsync("reload"), "каталог после закрытия ключей");
+            await StepAsync("closed-keys");
             Require(!Directory.Exists(Path.Combine(Environment.CurrentDirectory, ".codex")), "лишняя запись профиля");
             Require(await service.StopAsync() && !service.HasSession, "завершение службы");
             await UntilAsync(() => Has(window, "Служба остановлена"));
@@ -122,6 +143,83 @@ internal static class DashboardTests {
             window.Close();
             await service.StopAsync();
         }
+    }
+
+    private static async Task CheckKeyWindowAsync(StatusWindow window, ServiceClient service) {
+        var keys = window.GetVisualDescendants().OfType<Button>().Single(button =>
+            button.GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text == "Ключи"));
+        Click(keys);
+        Require(window.Editor is null, "преждевременное открытие");
+        await UntilAsync(() => Has(window, "Владелец не подтверждён"));
+        Require(window.Editor is null, "отказ открыл окно");
+        window.OpenKeys();
+        await Task.Delay(75);
+        await Task.Run(window.LockKeys);
+        await Task.Delay(450);
+        Require(window.Editor is null, "запоздалое подтверждение");
+        window.OpenKeys();
+        await UntilAsync(() => window.Editor is { IsVisible: true });
+        KeyWindow editor = window.Editor!;
+        Require(Has(editor, "Ключ задан") && !Has(window, "Ключ задан"), "отдельное окно");
+        Capture(editor, "keys");
+        Click(Find(editor, "Заменить"));
+        var field = editor.GetVisualDescendants().OfType<TextBox>().Single();
+        Require(!field.IsUndoEnabled && field.PasswordChar != default, "незащищенное поле");
+        Capture(editor, "key-edit");
+        field.Text = "fixture-unsaved";
+        await Task.Run(window.LockKeys);
+        await UntilAsync(() => window.Editor is null);
+        Require(!editor.IsVisible && string.IsNullOrEmpty(field.Text), "черновик после блокировки");
+        Click(keys);
+        await UntilAsync(() => window.Editor is null && Has(window, "Владелец не подтверждён"));
+        Require(service.Status.State == ServiceState.Ready, "служба после отказа");
+    }
+
+    private static Button Find(Window editor, string name, int index = 0) {
+        return editor.GetVisualDescendants().OfType<Button>()
+            .Where(button => button.Content as string == name).ElementAt(index);
+    }
+
+    private static async Task EditKeysAsync(StatusWindow window, ServiceClient service) {
+        window.OpenKeys();
+        await UntilAsync(() => window.Editor is { IsVisible: true });
+        KeyWindow editor = window.Editor!;
+        for (int index = 0; index < 2; index++) {
+            Click(Find(editor, "Удалить", index));
+            Click(Find(editor, "Отмена"));
+            Click(Find(editor, "Заменить", index));
+            var field = editor.GetVisualDescendants().OfType<TextBox>().Single();
+            field.Text = "bad input";
+            Click(Find(editor, "Заменить ключ"));
+            Require(Has(editor, "Проверьте ключ"), "формат ключа");
+            field.Text = "fixture-replacement";
+            Click(Find(editor, "Заменить ключ"));
+            await UntilAsync(() => Has(editor, "Ключ сохранён"));
+            Require(string.IsNullOrEmpty(field.Text), "ввод остался после сохранения");
+            Click(Find(editor, "Удалить", index));
+            Click(Find(editor, "Удалить ключ"));
+            await UntilAsync(() => Has(editor, "Ключ удалён") && Has(editor, "Нет ключа"));
+            Click(Find(editor, "Добавить"));
+            field = editor.GetVisualDescendants().OfType<TextBox>().Single();
+            field.Text = index == 0 ? "fixture-cloudru" : "fixture-sber";
+            Click(Find(editor, "Добавить ключ"));
+            await UntilAsync(() => Has(editor, "Ключ сохранён") && !Has(editor, "Нет ключа"));
+        }
+        if (CheckTimeout) {
+            Click(Find(editor, "Заменить"));
+            var draft = editor.GetVisualDescendants().OfType<TextBox>().Single();
+            draft.Text = "fixture-unsaved";
+            await Task.Delay(KeyTransport.Lifetime - TimeSpan.FromSeconds(5));
+            Require(editor.IsVisible, "окно закрылось раньше срока");
+            await Task.Delay(TimeSpan.FromSeconds(6));
+            Require(!editor.IsVisible && string.IsNullOrEmpty(draft.Text), "истёк срок доступа");
+            window.OpenKeys();
+            await UntilAsync(() => window.Editor is { IsVisible: true });
+            editor = window.Editor!;
+        }
+        Click(Find(editor, "Заблокировать"));
+        await UntilAsync(() => window.Editor is null);
+        Require(await service.RequestAsync("dashboard") && service.Status.Configured == true, "служба после закрытия");
     }
 
     private static bool Has(Window window, string text) {

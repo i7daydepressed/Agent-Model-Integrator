@@ -18,7 +18,7 @@ from check_service import check_free, free_port, prefix, request, require, upstr
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from build_desktop import build
+from build_desktop import build, build_owner
 
 
 def expect(app, *events, timeout=12):
@@ -172,6 +172,7 @@ def check_profiles(root):
     runner = root / "profiles/Ami.ProfileTests.dll"
     subprocess.run(["dotnet", "publish", "tests/Profiles/Ami.ProfileTests.csproj", "-c", "Release",
                     "--nologo", "-o", runner.parent], cwd=ROOT, check=True)
+    build_owner(runner.parent / "libAmiOwner.dylib")
     subprocess.run(["dotnet", runner], cwd=ROOT, check=True)
     panel = Path(tempfile.mkdtemp(prefix="ami-panel-", dir=root))
     client = panel / ".local/bin/codex"

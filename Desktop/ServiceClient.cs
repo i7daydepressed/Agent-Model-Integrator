@@ -1,4 +1,5 @@
 using Ami.Dto;
+using Ami.Configuration;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -29,6 +30,14 @@ internal sealed class ServiceClient : IDisposable {
         }
     }
 
+    public KeyClient? Keys {
+        get {
+            lock (gate) {
+                return status.State == ServiceState.Ready && !disposed ? session?.Keys : null;
+            }
+        }
+    }
+
     public bool HasSession {
         get {
             lock (gate) {
@@ -55,7 +64,7 @@ internal sealed class ServiceClient : IDisposable {
     }
 
     private void StartLocked() {
-        string executable = Path.Combine(DesktopPaths.ResourcesDirectory, "Service", "ami");
+        string executable = DesktopPaths.ServiceExecutable;
         var info = new ProcessStartInfo {
             FileName = executable,
             WorkingDirectory = Path.GetDirectoryName(executable)!,
@@ -70,13 +79,10 @@ internal sealed class ServiceClient : IDisposable {
         SetStatusLocked(new(ServiceState.Starting));
         Process? process = null;
         try {
-            process = Process.Start(info);
-            if (process is null) {
-                SetStatusLocked(new(ServiceState.Failed));
-                return;
-            }
-
-            var run = new ServiceSession(process);
+            process = KeyTransport.Start(info, out var keys);
+            var run = new ServiceSession(process) {
+                Keys = keys is null ? null : new KeyClient(keys)
+            };
             session = run;
             _ = ObserveAsync(run);
             _ = WatchStartAsync(run);
@@ -168,6 +174,7 @@ internal sealed class ServiceClient : IDisposable {
             }
 
             run.StopRequested = true;
+            run.Keys?.Dispose();
             run.Pending?.TrySetResult(false);
             run.StopInProgress = true;
             SetStatusLocked(new(ServiceState.Stopping));
@@ -296,6 +303,7 @@ internal sealed class ServiceClient : IDisposable {
             run.Pending?.TrySetResult(false);
         }
 
+        run.Keys?.Dispose();
         run.Process.Dispose();
     }
 
@@ -448,6 +456,7 @@ internal sealed class ServiceClient : IDisposable {
     public void Dispose() {
         lock (gate) {
             disposed = true;
+            session?.Keys?.Dispose();
             try {
                 session?.Process.StandardInput.Close();
             } catch (Exception error) when (error is IOException or InvalidOperationException) {

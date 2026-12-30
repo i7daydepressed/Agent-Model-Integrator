@@ -1,0 +1,132 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
+using Ami.Configuration;
+using Ami.Dto;
+
+namespace Ami.Services;
+
+// отдельный канал конкретного экземпляра приложения, без команд выдачи сохраненного ключа
+internal sealed class KeyService(
+    ConnectionRegistry registry,
+    Func<CancellationToken, Task<bool>> confirm,
+    TimeProvider clock) {
+    private Guid ticket;
+    private long issued;
+
+    public async Task RunAsync(Stream stream, CancellationToken stopping) {
+        byte[] header = new byte[KeyTransport.HeaderSize];
+        try {
+            Task reading = stream.ReadExactlyAsync(header, stopping).AsTask();
+            while (!stopping.IsCancellationRequested) {
+                await reading;
+                KeyAction action = (KeyAction)header[0];
+                Guid token = new(header.AsSpan(1, 16));
+                int size = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(17));
+                if (size > KeyTransport.Maximum || !Enum.IsDefined(action)) {
+                    return;
+                }
+                if (action == KeyAction.Open && size == 0 && token == Guid.Empty) {
+                    ticket = Guid.Empty;
+                    issued = clock.GetTimestamp();
+                    reading = stream.ReadExactlyAsync(header, stopping).AsTask();
+                    using var cancel = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+                    cancel.CancelAfter(TimeSpan.FromSeconds(60));
+                    Task<bool> check = confirm(cancel.Token);
+                    if (await Task.WhenAny(check, reading) == reading) {
+                        await cancel.CancelAsync();
+                    }
+                    bool allowed;
+                    try {
+                        allowed = await check && !cancel.IsCancellationRequested && !reading.IsCompleted;
+                    } catch (OperationCanceledException) {
+                        allowed = false;
+                    }
+                    if (allowed) {
+                        ticket = Guid.NewGuid();
+                    }
+                    await ReplyAsync(stream, allowed ? Describe(KeyOutcome.Opened) : KeyReceipt.Denied, stopping);
+                    continue;
+                }
+                if (action == KeyAction.Close && size == 0) {
+                    ticket = Guid.Empty;
+                } else {
+                    byte[] bytes = new byte[size];
+                    KeyReceipt response;
+                    try {
+                        await stream.ReadExactlyAsync(bytes, stopping);
+                        response = Change(action, token, bytes);
+                    } finally {
+                        CryptographicOperations.ZeroMemory(bytes);
+                    }
+                    await ReplyAsync(stream, response, stopping);
+                }
+                reading = stream.ReadExactlyAsync(header, stopping).AsTask();
+            }
+        } catch (Exception) {
+            // разрыв или повреждение закрывает управление ключами, служба чатов остается доступна
+        } finally {
+            ticket = Guid.Empty;
+            CryptographicOperations.ZeroMemory(header);
+            stream.Dispose();
+        }
+    }
+
+    private KeyReceipt Change(KeyAction action, Guid token, byte[] value) {
+        lock (registry.Gate) {
+            if (token == Guid.Empty || ticket != token || clock.GetElapsedTime(issued) >= KeyTransport.Lifetime) {
+                ticket = Guid.Empty;
+                return KeyReceipt.Denied;
+            }
+            string? provider = action switch {
+                KeyAction.AddCloud or KeyAction.ReplaceCloud or KeyAction.RemoveCloud => "cloudru",
+                KeyAction.AddSber or KeyAction.ReplaceSber or KeyAction.RemoveSber => "sber",
+                _ => null
+            };
+            if (provider is null) {
+                ticket = Guid.Empty;
+                return KeyReceipt.Denied;
+            }
+            bool remove = action is KeyAction.RemoveCloud or KeyAction.RemoveSber;
+            bool add = action is KeyAction.AddCloud or KeyAction.AddSber;
+            KeySlot slot = registry.InspectSlot(provider);
+            if (slot != (add ? KeySlot.Empty : KeySlot.Stored)) {
+                return Describe(KeyOutcome.Changed);
+            }
+            if (remove != (value.Length == 0) || value.Any(b => b > 127)) {
+                return Describe(KeyOutcome.Invalid);
+            }
+            try {
+                if (remove) {
+                    registry.RemoveKey(provider);
+                } else {
+                    string key = Encoding.ASCII.GetString(value);
+                    if (!CloudCredential.IsValid(key)) {
+                        return Describe(KeyOutcome.Invalid);
+                    }
+                    registry.ReplaceKey(provider, key);
+                }
+            } catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException) {
+                return Describe(KeyOutcome.Failed);
+            }
+            return Describe(KeyOutcome.Saved);
+        }
+    }
+
+    private KeyReceipt Describe(KeyOutcome outcome) {
+        return new(outcome, registry.InspectSlot("cloudru"), registry.InspectSlot("sber"));
+    }
+
+    private async Task ReplyAsync(Stream stream, KeyReceipt receipt, CancellationToken stopping) {
+        byte[] reply = new byte[KeyTransport.HeaderSize];
+        reply[0] = (byte)receipt.Outcome;
+        ticket.TryWriteBytes(reply.AsSpan(1));
+        reply[17] = (byte)receipt.Cloud;
+        reply[18] = (byte)receipt.Sber;
+        try {
+            await stream.WriteAsync(reply, stopping);
+        } finally {
+            CryptographicOperations.ZeroMemory(reply);
+        }
+    }
+}

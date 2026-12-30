@@ -123,6 +123,7 @@ internal sealed class DesktopShell {
 
     private async Task ExitAsync() {
         exiting = true;
+        window.LockKeys();
         UpdateWindow();
         bool stopped = await service.StopAsync();
         if (stopped) {

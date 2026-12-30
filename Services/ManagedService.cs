@@ -23,7 +23,8 @@ internal static class ManagedService {
         ResponseService? service,
         Func<ManagedConnection>? connect = null,
         Func<string, CancellationToken, Task<bool>>? command = null,
-        bool loadCatalog = false) {
+        bool loadCatalog = false,
+        Func<CancellationToken, Task<bool>>? confirmOwner = null) {
         if (!OperatingSystem.IsMacOS() || Environment.IsPrivilegedProcess ||
             !Console.IsInputRedirected || !Console.IsOutputRedirected) {
             return ServiceChannel.Fail("unsupported");
@@ -66,9 +67,19 @@ internal static class ManagedService {
                     localOnly: true, connection, search);
                 await server.StartLocalAsync(port, routeFile);
                 failure = "failed";
+                using var owner = new MacKeyOwner();
+                using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(server.Stopping);
+                using var keys = KeyTransport.Receive();
+                Task keyLoop = Task.CompletedTask;
+                if (keys is not null && connection is not null) {
+                    var editor = new KeyService(connection.Registry, confirmOwner ?? owner.ConfirmAsync, TimeProvider.System);
+                    keyLoop = editor.RunAsync(keys, lifetime.Token);
+                }
                 try {
                     await channel.ServeAsync(server.Stopping);
                 } finally {
+                    await lifetime.CancelAsync();
+                    await keyLoop;
                     await server.StopAsync();
                 }
             }

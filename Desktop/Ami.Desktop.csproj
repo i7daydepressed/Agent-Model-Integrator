@@ -12,6 +12,10 @@
     <Compile Include="*.cs" />
     <Compile Include="Profiles/*.cs" />
     <Compile Include="../Dto/Dashboard*.cs" Link="Dto/%(Filename)%(Extension)" />
+    <Compile Include="../Dto/Key*.cs" Link="Dto/%(Filename)%(Extension)" />
+    <Compile Include="../Configuration/MacKeyOwner.cs" Link="Configuration/MacKeyOwner.cs" />
+    <Compile Include="../Configuration/KeyOwnerNative.cs" Link="Configuration/KeyOwnerNative.cs" />
+    <Compile Include="../Configuration/KeyTransport.cs" Link="Configuration/KeyTransport.cs" />
     <Compile Include="../Configuration/LocalAddress.cs" Link="Configuration/LocalAddress.cs" />
     <Compile Include="../Configuration/ServiceLocation.cs" Link="Configuration/ServiceLocation.cs" />
     <InternalsVisibleTo Include="Ami.ProfileTests" />

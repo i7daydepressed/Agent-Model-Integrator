@@ -30,7 +30,16 @@ internal static class CatalogFixture {
         };
         settings.Validate();
         ManagedConnection? connection = null;
-        return ManagedService.RunAsync(directory, settings, null, Connect, HandleAsync, loadCatalog: true);
+        int attempts = 0;
+        return ManagedService.RunAsync(directory, settings, null, Connect, HandleAsync, loadCatalog: true,
+            confirmOwner: ConfirmTestOwner);
+
+        async Task<bool> ConfirmTestOwner(CancellationToken cancellation) {
+            // эта замена доступна только в тестовой сборке с MemoryVault
+            int number = ++attempts;
+            await Task.Delay(number == 2 ? 300 : 30, cancellation);
+            return number switch { 1 or 4 => false, _ => true };
+        }
 
         ManagedConnection Connect() {
             var vault = new MemoryVault();

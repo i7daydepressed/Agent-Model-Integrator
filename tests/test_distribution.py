@@ -1,10 +1,12 @@
 """Check the local setup and release files without contacting Docker or Cloud.ru."""
 
 import contextlib
+from datetime import datetime
 import hashlib
 import io
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -14,6 +16,7 @@ import xml.etree.ElementTree as ElementTree
 import zipfile
 from unittest.mock import patch
 
+from tools.build_desktop import DESKTOP_ID, prepare_helper, signing_identity
 from tools.package import FILES, PRIVATE, ROOT, export, sources
 
 
@@ -22,6 +25,41 @@ class DistributionTests(unittest.TestCase):
         for prefix in ("/ami-", "/giga-"):
             self.assertIsNotNone(PRIVATE.search(prefix + "f" * 48 + "/v1"))
         self.assertIsNotNone(PRIVATE.search("CLOUD_RU_API_KEY=" + "a" * 32))
+
+    def test_helper_signing_is_explicit(self):
+        self.assertEqual(signing_identity(None, None, None, None), "-")
+        with tempfile.TemporaryDirectory() as temp:
+            profile = Path(temp) / "profile"
+            profile.touch()
+            for identity, name, path in (("-", "test.ami", profile), (None, "test.ami", profile),
+                                         ("test", DESKTOP_ID, profile), ("test", "test.ami", None)):
+                with self.assertRaises(SystemExit):
+                    signing_identity(identity, name, path, None)
+            self.assertEqual(signing_identity("test", "test.ami", profile, None), "test")
+
+    def test_profile_must_cover_helper(self):
+        for year, identifier, accepted in ((2000, "test.ami", False), (2100, "test.ami2", False),
+                                            (2100, "test.ami", True), (2100, "test.*", True)):
+            with self.subTest(identifier=identifier, year=year), tempfile.TemporaryDirectory() as temp:
+                base = Path(temp)
+                profile, rights = base / "profile", base / "rights"
+                profile.touch()
+                data = {"ExpirationDate": datetime(year, 1, 1), "Entitlements": {
+                    "com.apple.application-identifier": "TEAM." + identifier,
+                    "com.apple.developer.team-identifier": "TEAM",
+                    "ignored": True}}
+                reply = subprocess.CompletedProcess([], 0, stdout=plistlib.dumps(data))
+                args = (base / "AMIService.app", "test.ami", profile, None, rights)
+                with patch("tools.build_desktop.subprocess.run", return_value=reply):
+                    if accepted:
+                        self.assertEqual(prepare_helper(*args), "TEAM")
+                        self.assertEqual(plistlib.loads(rights.read_bytes()), {
+                            "com.apple.application-identifier": "TEAM.test.ami",
+                            "com.apple.developer.team-identifier": "TEAM"})
+                    else:
+                        with self.assertRaises(SystemExit):
+                            prepare_helper(*args)
+                        self.assertFalse(rights.exists())
 
     def test_package_matches_runtime(self):
         self.assertEqual(len(FILES), len(set(FILES)))
@@ -52,6 +90,7 @@ class DistributionTests(unittest.TestCase):
             "Dockerfile",
             "compose.yaml",
             "tools/build_desktop.py",
+            "Desktop/KeyOwner.swift",
             "tests/check_desktop.py",
             "tests/check_connections.py",
             "tests/check_catalog.py",

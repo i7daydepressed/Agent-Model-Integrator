@@ -122,7 +122,9 @@ internal sealed class DashboardService(ManagedConnection connection, ResponseSer
     private DashboardProvider Describe(ProviderCatalog provider) {
         DashboardModel[] rows = provider.Models.Skip(page * DashboardSnapshot.PageSize)
             .Take(DashboardSnapshot.PageSize).Select(DescribeModel).ToArray();
-        string status = JsonNamingPolicy.SnakeCaseLower.ConvertName(provider.Status.ToString());
+        string status = connection.Registry.StorageUnavailable(provider.ProviderId)
+            ? "vault_unavailable"
+            : JsonNamingPolicy.SnakeCaseLower.ConvertName(provider.Status.ToString());
         return new DashboardProvider(provider.ProviderId, provider.ProviderName, status,
             connection.Catalog.RefreshedAt(provider.ProviderId), provider.RefreshDeferred,
             connection.Registry.KeyRejected(provider.ProviderId), rows, provider.Models.Count);

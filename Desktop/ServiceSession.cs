@@ -3,6 +3,7 @@ using System.Diagnostics;
 namespace Ami.Desktop;
 
 internal sealed class ServiceSession(Process process) {
+    public KeyClient? Keys { get; init; }
     public Process Process { get; } = process;
     public SemaphoreSlim WriteGate { get; } = new(1, 1);
     public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

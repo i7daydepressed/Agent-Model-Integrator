@@ -85,6 +85,34 @@ internal sealed class ConnectionRegistry {
         }
     }
 
+    internal bool StorageUnavailable(string providerId) {
+        lock (Gate) {
+            return locked.Contains(providerId) || blocked.Contains(providerId);
+        }
+    }
+
+    // отсутствие записи в настройках не разрешает затереть неизвестную запись связки
+    internal KeySlot InspectSlot(string providerId) {
+        lock (Gate) {
+            if (!store.Accepts(providerId) || blocked.Contains(providerId)) {
+                return KeySlot.Unavailable;
+            }
+            if (bindings.TryGetValue(providerId, out ProviderBinding? binding)) {
+                return ReadKey(providerId, binding.Revision) is null ? KeySlot.Unavailable : KeySlot.Stored;
+            }
+            try {
+                if (vault.Read(providerId) is null) {
+                    locked.Remove(providerId);
+                    return KeySlot.Empty;
+                }
+            } catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException) {
+                // до повторной проверки не считаем недоступное хранилище пустым
+            }
+            locked.Add(providerId);
+            return KeySlot.Unavailable;
+        }
+    }
+
     public bool Configured(string providerId) {
         lock (Gate) {
             return !blocked.Contains(providerId) && bindings.ContainsKey(providerId);

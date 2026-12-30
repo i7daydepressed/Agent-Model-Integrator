@@ -47,6 +47,7 @@ internal static class UnitTests {
         ProviderVaultTests.Run();
         ConnectionTests.Run();
         await ModelCatalogTests.RunAsync();
+        await KeyServiceTests.RunAsync();
         SberTests.Run();
         CheckUsage();
         CheckRequestMapping();

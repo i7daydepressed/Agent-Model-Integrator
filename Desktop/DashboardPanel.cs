@@ -70,6 +70,7 @@ internal sealed class DashboardPanel : StackPanel {
         var rows = new StackPanel { Spacing = 11 };
         bool ready = provider.Status == "ready";
         string caption = provider.Status switch {
+            "vault_unavailable" => "Хранилище недоступно",
             "no_key" => "Нет ключа",
             "not_loaded" => "Каталог не загружен",
             "ready" when provider.KeyRejected => "Ключ отклонён",
@@ -83,7 +84,8 @@ internal sealed class DashboardPanel : StackPanel {
         var badge = Label(caption, 12, provider.KeyRejected ? Warning : ready ? Accent : Muted, true);
         rows.Children.Add(Pair(Label(provider.Name, 17, Ink, true), badge));
         string? help = provider.Status switch {
-            "no_key" => "Подключение требует ключа провайдера.",
+            "vault_unavailable" => "Проверьте доступ AMI к связке ключей macOS. Повторите вход в «Ключи».",
+            "no_key" => "Добавьте ключ провайдера в разделе «Ключи», затем обновите каталог.",
             "not_loaded" => "Нажмите «Обновить каталог», чтобы получить список моделей.",
             "access_denied" => "Проверьте ключ и права доступа к каталогу.",
             "failed" or "stale" => "Проверьте связь и повторите обновление каталога.",

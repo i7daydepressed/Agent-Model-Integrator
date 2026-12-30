@@ -51,4 +51,5 @@ tests/*
 !tests/QuotaClock.cs
 !tests/FixtureProvider.cs
 !tests/ModelCatalogTests.cs
+!tests/KeyServiceTests.cs
 !tests/SberTests.cs
