@@ -206,7 +206,7 @@ class Catalog:
 
 
 @contextmanager
-def catalog_service(dll, state, cloud, sber, only=None, *, eof=False, port=None):
+def catalog_service(dll, state, cloud, sber, only=None, *, eof=False, port=None, third=None):
     """Запустить службу в отдельном состоянии и вернуть port, route, catalog() и command()."""
     state = Path(state).resolve()
     home = str(state.parent)
@@ -215,6 +215,8 @@ def catalog_service(dll, state, cloud, sber, only=None, *, eof=False, port=None)
                DOTNET_CLI_HOME=home, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1",
                AMI_TEST_STATE=str(state), AMI_PORT=str(port), AMI_TEST_CLOUD=str(cloud.server_port),
                AMI_TEST_SBER=str(sber.server_port))
+    if third is not None:
+        env["AMI_TEST_THIRD"] = str(third.server_port)
     if only is not None:
         env["AMI_TEST_ONLY"] = only
     with subprocess.Popen([shutil.which("dotnet"), dll, "catalog"], cwd=home, env=env, bufsize=0,

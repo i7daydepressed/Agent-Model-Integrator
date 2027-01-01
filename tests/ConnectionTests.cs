@@ -24,6 +24,7 @@ internal static class ConnectionTests {
             var store = new ConnectionSettingsStore(directory.FullName);
             var vault = new MemoryVault();
             var registry = new ConnectionRegistry(vault, store);
+            CheckExtra(directory.FullName, vault, store);
             Require(!registry.Configured(First.ProviderId));
             Reject<InvalidDataException>(() => registry.ReplaceKey("cloudru", "bad\nkey"));
             registry.ReplaceKey("cloudru", "fixture-first");
@@ -98,6 +99,54 @@ internal static class ConnectionTests {
         } finally {
             directory.Delete(recursive: true);
         }
+    }
+
+    private static void CheckExtra(string directory, MemoryVault vault, ConnectionSettingsStore store) {
+        foreach (string url in new[] { "http://host", "https://a@host", "https://host/#a", "https://host?a",
+            "https://host/../api", "https://host/%2f", "https://host:0/", "https://host/a b" }) {
+            Require(KeyProviderConfig.Create("Third", url, null) is null);
+        }
+        Require(KeyProviderConfig.Create("Cloud.ru", "https://third.example", null) is null);
+        var first = KeyProviderConfig.Create("Third", "https://THIRD.example:443/base", null)!;
+        var second = KeyProviderConfig.Create("Third", "https://other.example/v1", "same")!;
+        Require(first.Address == "https://third.example/base/");
+        var registry = new ConnectionRegistry(vault, store);
+        registry.ReplaceKey("sber", "fixture-peer");
+        registry.SetSearch(Peer, true);
+        Guid? grant = registry.SearchGrant(Peer);
+        var add = new KeyProviderEdit(null, null, first);
+        Require(registry.EditProvider(add, "", false, out _) == KeyOutcome.Invalid);
+        Require(registry.EditProvider(add, "fixture-extra", false, out string id) == KeyOutcome.Saved);
+        Require(KeyProviderConfig.IsCustom(id) && registry.EditProvider(add, "another", false, out _) == KeyOutcome.Duplicate);
+        Guid revision = registry.Revision(id)!.Value;
+        var identity = new ModelIdentity(id, "same");
+        registry.SetSearch(identity, true);
+        registry = new ConnectionRegistry(vault, store);
+        Require(registry.ReadKey(id, revision) == "fixture-extra" && registry.SearchGrant(identity) is not null);
+        var change = new KeyProviderEdit(id, revision, second);
+        Require(registry.EditProvider(new(id, revision, first), "", false, out _) == KeyOutcome.Saved &&
+            registry.Revision(id) == revision && registry.SearchGrant(identity) is not null);
+        Require(registry.EditProvider(change, "", false, out _) == KeyOutcome.Invalid);
+        string file = Path.Combine(directory, "connections.json");
+        string original = File.ReadAllText(file);
+        Require(!original.Contains("fixture-"));
+        File.WriteAllText(file, original.Replace(first.Address, second.Address, StringComparison.Ordinal));
+        Require(!new ConnectionRegistry(vault, store).Configured(id));
+        File.WriteAllText(file, original);
+        vault.NextWriteError = new(KeyStage.Update, -25293);
+        Reject<KeyStorageException>(() => registry.EditProvider(change, "fixture-other", false, out _));
+        Require(registry.ReadKey(id, revision) == "fixture-extra" && File.ReadAllText(file) == original);
+        Require(registry.EditProvider(change, "fixture-other", false, out _) == KeyOutcome.Saved);
+        Require(registry.SearchGrant(identity) is null && registry.ReadKey(id, revision) is null);
+        Require(registry.EditProvider(change, "fixture-old", false, out _) == KeyOutcome.Changed);
+        var remove = new KeyProviderEdit(id, registry.Revision(id), null);
+        Require(new ConnectionRegistry(vault, store).ReadKey(id, remove.Revision!.Value) == "fixture-other");
+        Require(registry.EditProvider(remove, "", true, out _) == KeyOutcome.Saved);
+        registry = new ConnectionRegistry(vault, store);
+        Require(registry.CustomBindings().Count == 0 && vault.Read(id) is null);
+        Require(grant is not null && registry.SearchGrant(Peer) == grant &&
+            registry.ReadKey("sber", registry.Revision("sber")!.Value) == "fixture-peer");
+        registry.RemoveKey("sber");
     }
 
     private static void CheckExpiry(ConnectionRegistry registry) {

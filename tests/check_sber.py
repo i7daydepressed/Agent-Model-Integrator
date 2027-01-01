@@ -46,6 +46,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
     def begin(self, code, kind, length=None):
         self.send_response(code)
         self.send_header("Content-Type", kind)
+        if code == 307:
+            self.send_header("Location", self.server.target)
         self.send_header("Connection", "close")
         self.close_connection = True
         if length is not None:
@@ -62,6 +64,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
         mock = self.server
         require(self.path == "/v1/models", "Неверный адрес списка моделей")
         mock.reads += 1
+        if getattr(mock, "capabilities", False) and not mock.issue:
+            self.json_reply(200, dict(data=[dict(id=MODEL, efforts=["none"], supports_tools=True)]))
+            return
         if mock.issue:
             self.json_reply(mock.issue, dict(error=dict(message=PRIVATE, code="invalid_api_key"), key=mock.key))
             return

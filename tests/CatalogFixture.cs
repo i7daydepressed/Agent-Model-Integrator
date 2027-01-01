@@ -55,6 +55,20 @@ internal static class CatalogFixture {
             return number switch { 1 or 4 => false, _ => true };
         }
 
+        // даже при ошибке адреса тестовый процесс ходит только к локальным имитаторам
+        ChatCompletionsProvider LocalClient(string id, KeyProviderConfig config) {
+            string variable = config.Address switch {
+                "https://third.example/v1/" => "AMI_TEST_THIRD",
+                "https://other.example/v1/" => "AMI_TEST_OTHER",
+                _ => throw new InvalidDataException()
+            };
+            int port = GatewaySettings.NumberFromEnvironment(variable, 0, 1024, 65535);
+            if (port == 0) {
+                throw new InvalidDataException();
+            }
+            return new ChatCompletionsProvider(id, config.Name, new Uri($"http://127.0.0.1:{port}/v1/"), 1, 1);
+        }
+
         ManagedConnection Connect() {
             var existing = new ConnectionSettingsStore(directory).Load();
             var cloudClient = new ChatCompletionsProvider("cloudru", "Cloud.ru", new Uri($"http://127.0.0.1:{cloud}/v1/"), 1, 1);
@@ -80,7 +94,10 @@ internal static class CatalogFixture {
             }
 
             var recipient = new Uri($"http://127.0.0.1:{cloud}/mcp");
-            connection = new ManagedConnection(directory, vault, settings, clients, recipient);
+            foreach ((string id, ProviderBinding saved) in existing.Where(item => item.Value.Custom is not null)) {
+                vault.Write(id, saved.Prefix(id) + "fixture-custom-one");
+            }
+            connection = new ManagedConnection(directory, vault, settings, clients, recipient, LocalClient);
             foreach (var client in clients) {
                 if (!existing.ContainsKey(client.Id) && (only is null || only == client.Id)) {
                     connection.Registry.ReplaceKey(client.Id, "fixture-" + client.Id);

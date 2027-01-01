@@ -13,6 +13,8 @@ using Ami.Exceptions;
 namespace Ami.Tests;
 
 internal static class ProviderVaultTests {
+    private const string CustomId = "user-11111111222233334444555555555555";
+
     public static void Run() {
         MacProviderVault.ValidateProvider("cloudru");
         MacProviderVault.ValidateProvider("sber");
@@ -70,6 +72,8 @@ internal static class ProviderVaultTests {
         string cloud = Record(64);
         string sber = Record(64);
         string changed = Record(8192);
+        string custom = Record(96);
+        vault.Write(CustomId, custom);
         Require(vault.Read("cloudru") is null && vault.Read("sber") is null);
         Expect<InvalidDataException>(() => vault.Read("unknown"));
         Expect<InvalidDataException>(() => vault.Write("unknown", cloud));
@@ -82,13 +86,13 @@ internal static class ProviderVaultTests {
         Expect<InvalidDataException>(() => vault.Write("sber", cloud + "\n"));
         Require(vault.Read("cloudru") == changed && vault.Read("sber") == sber);
 
-        CheckInNewProcess(path, password, changed, sber);
+        CheckInNewProcess(path, password, changed, sber, custom);
         if (Environment.GetEnvironmentVariable("AMI_TEST_UPSTREAM") is not null) {
             // та же связка, новый процесс службы, ключ повторно не вводится
             CheckAnswerAsync(vault, setup: true).GetAwaiter().GetResult();
             changed = vault.Read("cloudru")!;
-            CheckInNewProcess(path, password, changed, sber, "chat");
-            CheckInNewProcess(path, password, changed, sber, "changed");
+            CheckInNewProcess(path, password, changed, sber, custom, "chat");
+            CheckInNewProcess(path, password, changed, sber, custom, "changed");
             Require(vault.Read("cloudru") == changed && vault.Read("sber") == sber);
         }
 
@@ -105,6 +109,9 @@ internal static class ProviderVaultTests {
         vault.Delete("cloudru");
         vault.Delete("cloudru");
         Require(vault.Read("cloudru") is null && vault.Read("sber") == sber);
+        Require(vault.Read(CustomId) == custom);
+        vault.Delete(CustomId);
+        Require(vault.Read(CustomId) is null && vault.Read("sber") == sber);
         vault.Delete("sber");
         Require(vault.Read("sber") is null);
     }
@@ -138,7 +145,13 @@ internal static class ProviderVaultTests {
     }
 
     // отдельный экземпляр той же сборки открывает временную связку с нуля
-    private static void CheckInNewProcess(string path, byte[] password, string cloud, string sber, string mode = "same") {
+    private static void CheckInNewProcess(
+        string path,
+        byte[] password,
+        string cloud,
+        string sber,
+        string custom,
+        string mode = "same") {
         var start = new ProcessStartInfo(Environment.ProcessPath!) {
             UseShellExecute = false,
             RedirectStandardInput = true
@@ -158,6 +171,7 @@ internal static class ProviderVaultTests {
             input.Write(password);
             input.Write(SHA256.HashData(Encoding.ASCII.GetBytes(cloud)));
             input.Write(SHA256.HashData(Encoding.ASCII.GetBytes(sber)));
+            input.Write(SHA256.HashData(Encoding.ASCII.GetBytes(custom)));
         }
         if (!child.WaitForExit(15000)) {
             child.Kill();
@@ -182,7 +196,7 @@ internal static class ProviderVaultTests {
                 Require(SecKeychainUnlock(keychain, (uint)password.Length, password, 1) == 0);
                 using var vault = new MacProviderVault(keychain);
                 string? mode = Environment.GetEnvironmentVariable("AMI_TEST_MODE");
-                foreach (string provider in new[] { "cloudru", "sber" }) {
+                foreach (string provider in new[] { "cloudru", "sber", CustomId }) {
                     if (mode == "changed") {
                         Require(input.ReadBytes(32).Length == 32);
                         try {
@@ -201,6 +215,7 @@ internal static class ProviderVaultTests {
                     CheckAnswerAsync(vault, setup: false).GetAwaiter().GetResult();
                     using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                     Require(MacKeyAccess.RequestAsync("cloudru", limit.Token).GetAwaiter().GetResult() == default);
+                    Require(MacKeyAccess.RequestAsync(CustomId, limit.Token).GetAwaiter().GetResult() == default);
                     Require(MacKeyAccess.RequestAsync("sber", limit.Token).GetAwaiter().GetResult() ==
                         new KeyProblem(KeyStage.Read, -25293));
                     Console.WriteLine("PASS  Чтение после запуска и канал одноразового процесса");

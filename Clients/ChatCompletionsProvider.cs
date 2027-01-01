@@ -23,9 +23,10 @@ internal sealed class ChatCompletionsProvider : IModelProvider {
         string displayName,
         Uri baseUri,
         int parallelRequests,
-        int queueLength) {
+        int queueLength,
+        bool custom = false) {
         if (!ProviderId.IsValid(id) || string.IsNullOrWhiteSpace(displayName) || displayName.Any(char.IsControl) ||
-            !IsEndpoint(baseUri) || parallelRequests < 1 || queueLength < 0) {
+            !IsEndpoint(baseUri, custom) || parallelRequests < 1 || queueLength < 0) {
             throw new InvalidDataException();
         }
 
@@ -49,12 +50,12 @@ internal sealed class ChatCompletionsProvider : IModelProvider {
         client = new HttpClient(transport) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
-    private static bool IsEndpoint(Uri address) {
-        if (address is null || !address.IsAbsoluteUri || !address.AbsolutePath.EndsWith("/v1/", StringComparison.Ordinal) ||
+    private static bool IsEndpoint(Uri address, bool custom) {
+        if (address is null || !address.IsAbsoluteUri || !address.AbsolutePath.EndsWith(custom ? "/" : "/v1/", StringComparison.Ordinal) ||
             address.UserInfo.Length != 0 || address.Query.Length != 0 || address.Fragment.Length != 0) {
             return false;
         }
-        return address.Scheme == Uri.UriSchemeHttps || address.Scheme == Uri.UriSchemeHttp && address.IsLoopback;
+        return address.Scheme == Uri.UriSchemeHttps || !custom && address.Scheme == Uri.UriSchemeHttp && address.IsLoopback;
     }
 
     public Task<IReadOnlyList<ProviderModel>> ListModelsAsync(string key, CancellationToken cancellation) {
@@ -80,6 +81,9 @@ internal sealed class ChatCompletionsProvider : IModelProvider {
                 : await window.SendAsync(SendPage, cancellation, waitForSlot: false)
                     ?? throw (index == 0 ? new CatalogBusyException() : new InvalidDataException());
             if (response.StatusCode != HttpStatusCode.OK) {
+                if (index > 0 && response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented) {
+                    throw new InvalidDataException();
+                }
                 throw new HttpRequestException("catalog_unavailable", null, response.StatusCode);
             }
 

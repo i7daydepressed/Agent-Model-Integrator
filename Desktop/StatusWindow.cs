@@ -448,7 +448,7 @@ internal sealed class StatusWindow : Window {
         if (current.State == ServiceState.Ready) {
             return section switch {
                 1 => "Путь к файлу можно выделить мышью и скопировать.",
-                _ when current.Configured == false => "Пока нет подключений. Для работы нужен ключ выбранного провайдера.",
+                _ when current.Configured == false => "В разделе «Ключи» укажите ключ или добавьте своего провайдера.",
                 _ => "Модель выбирайте в чате. Галочка разрешает этой модели отправлять поисковые запросы сервису Exa до отзыва разрешения."
             };
         }

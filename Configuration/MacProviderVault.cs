@@ -162,7 +162,7 @@ internal sealed class MacProviderVault : IProviderVault, IDisposable {
     }
 
     internal static void ValidateProvider(string providerId) {
-        if (providerId is not ("cloudru" or "sber")) {
+        if (providerId is not ("cloudru" or "sber") && !KeyProviderConfig.IsCustom(providerId)) {
             throw new InvalidDataException();
         }
     }

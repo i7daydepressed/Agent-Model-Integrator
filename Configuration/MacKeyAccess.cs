@@ -23,7 +23,11 @@ internal static class MacKeyAccess {
         using Process child = KeyTransport.Start(info, out var channel);
         using var stream = channel ?? throw new IOException();
         try {
-            byte[] command = [providerId == "cloudru" ? (byte)KeyAction.RestoreCloud : (byte)KeyAction.RestoreSber];
+            byte[] command = providerId switch {
+                "cloudru" => [(byte)KeyAction.RestoreCloud],
+                "sber" => [(byte)KeyAction.RestoreSber],
+                _ => [(byte)KeyAction.RestoreProvider, .. Guid.ParseExact(providerId[5..], "N").ToByteArray()]
+            };
             await stream.WriteAsync(command, cancellation);
             byte[] result = new byte[KeyProblem.Size];
             await stream.ReadExactlyAsync(result, cancellation);
@@ -35,6 +39,12 @@ internal static class MacKeyAccess {
                 await child.WaitForExitAsync();
             }
         }
+    }
+
+    private static string ReadCustom(Stream stream) {
+        Span<byte> bytes = stackalloc byte[16];
+        stream.ReadExactly(bytes);
+        return "user-" + new Guid(bytes).ToString("N");
     }
 
     // от запуска из терминала защищают проверка родителя и закрытый канал KeyTransport
@@ -55,9 +65,14 @@ internal static class MacKeyAccess {
             string? provider = stream.ReadByte() switch {
                 (int)KeyAction.RestoreCloud => "cloudru",
                 (int)KeyAction.RestoreSber => "sber",
+                (int)KeyAction.RestoreProvider => ReadCustom(stream),
                 _ => null
             };
-            if (provider is null || parent.HasExited) {
+            if (provider is null) {
+                return 1;
+            }
+            MacProviderVault.ValidateProvider(provider);
+            if (parent.HasExited) {
                 return 1;
             }
             // при аварийной остановке службы не оставляем окно разрешения без владельца

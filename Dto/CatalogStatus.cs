@@ -7,5 +7,8 @@ internal enum CatalogStatus {
     Empty,
     Stale,
     AccessDenied,
-    Failed
+    Failed,
+    NoCatalog,
+    Redirected,
+    Incompatible
 }

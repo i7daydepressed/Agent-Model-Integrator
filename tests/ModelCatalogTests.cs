@@ -18,11 +18,52 @@ internal static class ModelCatalogTests {
         }
         DirectoryInfo folder = Directory.CreateTempSubdirectory("ami-catalog-");
         try {
+            await CheckAddressChangeAsync(folder.FullName);
             await CheckAsync(folder.FullName);
             Console.WriteLine($"PASS: общий каталог, проверок {passed}");
         } finally {
             folder.Delete(recursive: true);
         }
+    }
+
+    // пока прежний адрес не ответил, смена получателя отменяет его загрузку
+    private static async Task CheckAddressChangeAsync(string directory) {
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var registry = new ConnectionRegistry(new MemoryVault(), new ConnectionSettingsStore(directory));
+        using var catalog = new ModelCatalogService(registry, [], (id, config) =>
+            new ChatCompletionsProvider(id, config.Name, new Uri($"http://127.0.0.1:{port}/v1/"), 1, 1));
+        var initial = new KeyProviderConfig("Test", "https://third.example/v1/", null);
+        Require(registry.EditProvider(new(null, null, initial), "fixture-first", false, out string id) == KeyOutcome.Saved);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Task pending = catalog.RefreshAsync(id, deadline.Token);
+        using var socket = await listener.AcceptTcpClientAsync(deadline.Token);
+        using var reader = new StreamReader(socket.GetStream());
+        Require(await reader.ReadLineAsync(deadline.Token) == "GET /v1/models HTTP/1.1");
+        var next = initial with { Address = "https://other.example/v1/", ManualModel = "manual" };
+        var edit = new KeyProviderEdit(id, registry.Revision(id), next);
+        Require(registry.EditProvider(edit, "fixture-second", false, out _) == KeyOutcome.Saved);
+        await pending.WaitAsync(deadline.Token);
+        Require(catalog.ListProviders().Single().Status == CatalogStatus.NotLoaded && !listener.Pending());
+
+        Task reload = catalog.RefreshAsync(id, deadline.Token);
+        using var current = await listener.AcceptTcpClientAsync(deadline.Token);
+        using var headers = new StreamReader(current.GetStream());
+        bool authorized = false;
+        while (await headers.ReadLineAsync(deadline.Token) is { Length: > 0 } header) {
+            authorized |= header == "Authorization: Bearer fixture-second";
+        }
+        Require(authorized);
+        await current.GetStream().WriteAsync("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"u8.ToArray(), deadline.Token);
+        await reload;
+        var selection = new ModelSelection(id, "manual", "none");
+        Require(catalog.Resolve(selection).Route is null);
+        Require(catalog.Configure(new ModelIdentity(id, "manual"), new ModelSettings(null, null, "text")));
+        Require(catalog.Resolve(selection).Route?.Model.TextOnly == true);
+
+        Require(registry.EditProvider(new(id, registry.Revision(id), null), "", true, out _) == KeyOutcome.Saved);
+        Require(!catalog.Configured && catalog.ListProviders().Count == 0);
     }
 
     private static async Task CheckAsync(string directory) {

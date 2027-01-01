@@ -22,7 +22,8 @@ internal sealed class ManagedConnection : IDisposable {
         IProviderVault vault,
         GatewaySettings settings,
         IEnumerable<IModelProvider>? providers = null,
-        Uri? searchEndpoint = null) {
+        Uri? searchEndpoint = null,
+        Func<string, KeyProviderConfig, ChatCompletionsProvider>? testClient = null) {
         this.searchEndpoint = searchEndpoint;
         IModelProvider[]? clients = providers?.ToArray();
         var store = new ConnectionSettingsStore(directory, clients?.Select(client => client.Id));
@@ -30,7 +31,8 @@ internal sealed class ManagedConnection : IDisposable {
         adapter = new CodexModelCatalogAdapter(settings.Routes);
         selection = new CodexModelSelection(adapter);
         compactAt = GatewaySettings.ReadCompactionLimit();
-        Catalog = new ModelCatalogService(Registry, clients ?? [new CloudModelProvider(settings.Routes), new SberAiStudioProvider()]);
+        clients ??= [new CloudModelProvider(settings.Routes), new SberAiStudioProvider()];
+        Catalog = new ModelCatalogService(Registry, clients, testClient);
         Searches = new SearchBindings(Registry, TimeProvider.System);
     }
 

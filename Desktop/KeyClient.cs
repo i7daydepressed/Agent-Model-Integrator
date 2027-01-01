@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Ami.Configuration;
 using Ami.Dto;
 
@@ -14,7 +15,7 @@ internal sealed class KeyClient(Stream stream) : IDisposable {
     private bool closed;
     private int generation;
 
-    public async Task<KeyReceipt> RequestAsync(KeyAction action, string value = "") {
+    public async Task<KeyReceipt> RequestAsync(KeyAction action, string value = "", KeyProviderEdit? edit = null) {
         int current;
         lock (gate) {
             bool opening = action == KeyAction.Open;
@@ -27,7 +28,7 @@ internal sealed class KeyClient(Stream stream) : IDisposable {
             busy = true;
             current = generation;
             try {
-                Send(action, value);
+                Send(action, value, edit);
                 value = "";
             } catch {
                 Dispose();
@@ -39,6 +40,18 @@ internal sealed class KeyClient(Stream stream) : IDisposable {
         try {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(65));
             await stream.ReadExactlyAsync(reply, timeout.Token).ConfigureAwait(false);
+            int length = BinaryPrimitives.ReadUInt16LittleEndian(reply.AsSpan(KeyReceipt.LengthOffset));
+            KeyProviderEntry[]? providers = null;
+            if (length > 0) {
+                byte[] extra = new byte[length];
+                await stream.ReadExactlyAsync(extra, timeout.Token).ConfigureAwait(false);
+                providers = JsonSerializer.Deserialize<KeyProviderEntry[]>(extra);
+                if (providers is not { Length: > 0 and <= KeyProviderConfig.Maximum } || providers.Any(item =>
+                    !KeyProviderConfig.IsCustom(item.Id) || item.Revision == Guid.Empty ||
+                    !item.Config.Valid() || !Enum.IsDefined(item.Slot))) {
+                    throw new InvalidDataException();
+                }
+            }
             lock (gate) {
                 if (current != generation || closed) {
                     return KeyReceipt.Denied;
@@ -56,7 +69,8 @@ internal sealed class KeyClient(Stream stream) : IDisposable {
                 ticket = id;
                 KeyProblem cloudProblem = KeyProblem.Read(reply.AsSpan(KeyReceipt.CloudProblemOffset));
                 KeyProblem sberProblem = KeyProblem.Read(reply.AsSpan(KeyReceipt.SberProblemOffset));
-                return new(outcome, cloud, sber, cloudProblem, sberProblem);
+                return new(outcome, cloud, sber, cloudProblem, sberProblem, providers,
+                    KeyProblem.Read(reply.AsSpan(KeyReceipt.ProblemOffset)));
             }
         } catch (Exception) {
             Dispose();
@@ -86,13 +100,19 @@ internal sealed class KeyClient(Stream stream) : IDisposable {
         }
     }
 
-    private void Send(KeyAction action, string value) {
-        byte[] frame = new byte[KeyTransport.HeaderSize + value.Length];
+    private void Send(KeyAction action, string value, KeyProviderEdit? edit = null) {
+        byte[] metadata = edit is null ? [] : JsonSerializer.SerializeToUtf8Bytes(edit);
+        if (metadata.Length > KeyProviderEdit.MaxMetadata) {
+            throw new InvalidDataException();
+        }
+        int prefix = edit is null ? 0 : metadata.Length + 1;
+        byte[] frame = new byte[KeyTransport.HeaderSize + prefix + value.Length];
         try {
             frame[0] = (byte)action;
             ticket.TryWriteBytes(frame.AsSpan(1));
-            BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(17), (ushort)value.Length);
-            Encoding.ASCII.GetBytes(value, frame.AsSpan(KeyTransport.HeaderSize));
+            BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(17), (ushort)(prefix + value.Length));
+            metadata.CopyTo(frame, KeyTransport.HeaderSize);
+            Encoding.ASCII.GetBytes(value, frame.AsSpan(KeyTransport.HeaderSize + prefix));
             stream.Write(frame);
         } finally {
             CryptographicOperations.ZeroMemory(frame);

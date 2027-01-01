@@ -10,5 +10,6 @@ internal enum KeyOutcome : byte {
     Restored,
     AccessFailed,
     TemporaryAccess,
-    AccessCancelled
+    AccessCancelled,
+    Duplicate
 }

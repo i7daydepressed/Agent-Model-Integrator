@@ -32,6 +32,61 @@ internal sealed class ConnectionRegistry {
         }
     }
 
+    internal IReadOnlyDictionary<string, ProviderBinding> CustomBindings() {
+        lock (Gate) {
+            return bindings.Where(pair => pair.Value.Custom is not null).ToDictionary(StringComparer.Ordinal);
+        }
+    }
+
+    internal KeyOutcome EditProvider(KeyProviderEdit edit, string key, bool remove, out string id) {
+        lock (Gate) {
+            id = edit.Id ?? "user-" + Guid.NewGuid().ToString("N");
+            bool adding = edit.Id is null;
+            if (!KeyProviderConfig.IsCustom(id) || adding != (edit.Revision is null) ||
+                remove && (adding || key.Length != 0 || edit.Config is not null)) {
+                return KeyOutcome.Invalid;
+            }
+            if (Revision(id) != edit.Revision ||
+                InspectSlot(id, out _) != (adding ? KeySlot.Empty : KeySlot.Stored)) {
+                return KeyOutcome.Changed;
+            }
+            if (remove) {
+                ChangeKey(id, null);
+                return KeyOutcome.Saved;
+            }
+            if (edit.Config is not { } config || !config.Valid()) {
+                return KeyOutcome.Invalid;
+            }
+            var existing = CustomBindings();
+            if (adding && existing.Count >= KeyProviderConfig.Maximum) {
+                return KeyOutcome.Invalid;
+            }
+            foreach ((string other, ProviderBinding binding) in existing) {
+                if (other != id && config.Name.Equals(binding.Custom!.Name, StringComparison.OrdinalIgnoreCase)) {
+                    return KeyOutcome.Duplicate;
+                }
+            }
+
+            // оставляем ключ только при неизменном получателе
+            if (!adding && key.Length == 0) {
+                if (existing[id].Custom!.Address != config.Address) {
+                    return KeyOutcome.Invalid;
+                }
+                if (existing[id].Custom == config) {
+                    return KeyOutcome.Saved;
+                }
+                key = ReadKey(id, existing[id].Revision) ?? "";
+            }
+            if (!CloudCredential.IsValid(key) || config.ManualModel == key || config.Name == key ||
+                key.Length >= 8 && (config.Address.Contains(key, StringComparison.Ordinal) ||
+                    config.Name.Contains(key, StringComparison.Ordinal) || config.ManualModel?.Contains(key, StringComparison.Ordinal) == true)) {
+                return KeyOutcome.Invalid;
+            }
+            ChangeKey(id, key, config);
+            return InspectSlot(id, out _) == KeySlot.Stored ? KeyOutcome.Saved : KeyOutcome.Failed;
+        }
+    }
+
     // только для доверенного управления, канал чата не может менять ключи
     public void ReplaceKey(string providerId, string key) {
         if (!CloudCredential.IsValid(key)) {
@@ -42,8 +97,8 @@ internal sealed class ConnectionRegistry {
 
     public void RemoveKey(string providerId) => ChangeKey(providerId, null);
 
-    private void ChangeKey(string providerId, string? key) {
-        if (!store.Accepts(providerId)) {
+    private void ChangeKey(string providerId, string? key, KeyProviderConfig? custom = null) {
+        if (!store.Accepts(providerId) || key is not null && KeyProviderConfig.IsCustom(providerId) != (custom is not null)) {
             throw new InvalidDataException();
         }
 
@@ -55,8 +110,8 @@ internal sealed class ConnectionRegistry {
                 next.Remove(providerId);
                 vault.Delete(providerId);
             } else {
-                next[providerId] = new ProviderBinding(revision, []);
-                vault.Write(providerId, revision.ToString("N") + "." + key);
+                next[providerId] = new ProviderBinding(revision, [], custom);
+                vault.Write(providerId, next[providerId].Prefix(providerId) + key);
             }
 
             // версия есть в обеих записях, при рассогласовании запрещаем доступ
@@ -144,7 +199,7 @@ internal sealed class ConnectionRegistry {
             }
             try {
                 string? entry = vault.Read(providerId);
-                if (entry is not null && entry.StartsWith(revision.ToString("N") + ".", StringComparison.Ordinal)
+                if (entry is not null && entry.StartsWith(bindings[providerId].Prefix(providerId), StringComparison.Ordinal)
                     && CloudCredential.IsValid(entry[33..])) {
                     locked.Remove(providerId);
                     return entry[33..];

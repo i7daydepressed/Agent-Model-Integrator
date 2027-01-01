@@ -315,6 +315,7 @@ internal static class DashboardTests {
             Click(Find(editor, "Добавить ключ"));
             await UntilAsync(() => Has(editor, "Ключ сохранён") && !Has(editor, "Нет ключа"));
         }
+        await CheckCustomAsync(editor);
         if (CheckTimeout) {
             window.Title = "AMI · Идёт автоматическая проверка";
             editor.Title = "Ключи · Проверка AMI · Окно закроется само через 2 минуты";
@@ -333,6 +334,61 @@ internal static class DashboardTests {
         Click(Find(editor, "Заблокировать"));
         await UntilAsync(() => window.Editor is null);
         Require(await service.RequestAsync("dashboard") && service.Status.Configured == true, "служба после закрытия");
+    }
+
+    private static async Task CheckCustomAsync(KeyWindow editor) {
+        TextBox[] Inputs() => editor.GetVisualDescendants().OfType<TextBox>().ToArray();
+        void Confirm(string host, string? model = null) {
+            var fields = Inputs();
+            Require(fields.Length == 3, "поля описания");
+            fields[0].Text = "Учебный API";
+            fields[1].Text = "https://" + host + ".example/v1";
+            fields[2].Text = model;
+            Click(Find(editor, "Далее"));
+            Require(Has(editor, "https://" + host + ".example/v1/") &&
+                Inputs().Single() is { IsUndoEnabled: false, PasswordChar: '●' }, "проверка получателя");
+        }
+        async Task SaveAsync(string step, string key) {
+            var input = Inputs().Single();
+            input.Text = key;
+            Click(Find(editor, "Сохранить подключение"));
+            await UntilAsync(() => Has(editor, "Подключение сохранено"));
+            Require(string.IsNullOrEmpty(input.Text) && !Has(editor, "fixture-"), "очистка ключа");
+            await StepAsync(step);
+        }
+
+        Click(Find(editor, "Добавить провайдера"));
+        Inputs()[0].Text = "Учебный API";
+        Inputs()[1].Text = "http://third.example/v1";
+        Click(Find(editor, "Далее"));
+        Require(Has(editor, "Проверьте имя") && Inputs().Length == 3, "отклонение HTTP");
+        Click(Find(editor, "Отмена"));
+        Click(Find(editor, "Добавить провайдера"));
+        Capture(editor, "provider-add");
+        Confirm("third");
+        Capture(editor, "provider-confirm");
+        Inputs().Single().Text = "fixture-cancelled";
+        Click(Find(editor, "Отмена"));
+        await StepAsync("custom-cancel");
+        Click(Find(editor, "Добавить провайдера"));
+        Confirm("third");
+        await SaveAsync("custom", "fixture-custom-one");
+        Click(Find(editor, "Изменить подключение"));
+        Confirm("other");
+        Click(Find(editor, "Сохранить подключение"));
+        Require(Has(editor, "Проверьте ключ"), "смена адреса без ключа");
+        await SaveAsync("custom-other", "fixture-custom-two");
+        foreach (string step in new[] { "manual", "denied", "invalid", "redirect" }) {
+            Click(Find(editor, "Изменить подключение"));
+            Confirm("other", "manual-model");
+            await SaveAsync(step, "");
+        }
+        Click(Find(editor, "Удалить провайдера"));
+        Click(Find(editor, "Отмена"));
+        Click(Find(editor, "Удалить провайдера"));
+        Click(Find(editor, "Удалить подключение"));
+        await UntilAsync(() => Has(editor, "Подключение и ключ удалены"));
+        Require(!Has(editor, "Учебный API"), "удаление провайдера");
     }
 
     private static bool Has(Window window, string text) {

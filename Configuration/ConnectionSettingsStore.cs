@@ -7,7 +7,7 @@ namespace Ami.Configuration;
 // вызывается под блокировкой владельца каталога службы
 internal sealed class ConnectionSettingsStore(string directory, IEnumerable<string>? registered = null) {
     private readonly HashSet<string> providers = new(registered ?? ["cloudru", "sber"], StringComparer.Ordinal);
-    public bool Accepts(string id) => ProviderId.IsValid(id) && providers.Contains(id);
+    public bool Accepts(string id) => ProviderId.IsValid(id) && (providers.Contains(id) || KeyProviderConfig.IsCustom(id));
 
     private const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     private const int Limit = 256 * 1024;
@@ -27,8 +27,12 @@ internal sealed class ConnectionSettingsStore(string directory, IEnumerable<stri
         if (bindings is null) {
             throw new InvalidDataException();
         }
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach ((string id, ProviderBinding binding) in bindings) {
             if (!Accepts(id) || binding is null || binding.Revision == Guid.Empty ||
+                KeyProviderConfig.IsCustom(id) != (binding.Custom is not null) ||
+                binding.Custom is { } custom && (!custom.Valid() || !names.Add(custom.Name) ||
+                    names.Count > KeyProviderConfig.Maximum) ||
                 binding.Grants is null || binding.Grants.Any(InvalidGrant) ||
                 binding.Grants.DistinctBy(grant => (grant.ModelId, grant.Action, grant.Recipient)).Count() != binding.Grants.Length) {
                 throw new InvalidDataException();

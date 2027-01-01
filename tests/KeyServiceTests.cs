@@ -56,6 +56,7 @@ internal static class KeyServiceTests {
         var service = new KeyService(registry, Confirm, clock);
         await WithChannelAsync(directory, service, async client => {
             await ExchangeAsync(client, KeyAction.AddCloud, Guid.Empty, "fixture-before", KeyReceipt.Denied);
+            await ExchangeAsync(client, KeyAction.SaveProvider, Guid.Empty, "{}\0fixture-before", KeyReceipt.Denied);
             await ExchangeAsync(client, KeyAction.AddSber, Guid.NewGuid(), "fixture-before", KeyReceipt.Denied);
             Require(prompts == 0, "правка не должна инициировать проверку");
             await ExchangeAsync(client, KeyAction.Open, Guid.Empty, "", KeyReceipt.Denied);
@@ -183,6 +184,12 @@ internal static class KeyServiceTests {
         var service = new KeyService(registry, _ => Task.FromResult(true), clock);
         await WithChannelAsync(directory, service, async client => {
             Guid ticket = await ExchangeAsync(client, KeyAction.Open, Guid.Empty, "", OpenEmpty);
+            vault.NextWriteError = new KeyStorageException(KeyStage.Add, -34018);
+            var config = new KeyProviderConfig("Test", "https://third.example/v1/", null);
+            string body = System.Text.Json.JsonSerializer.Serialize(new KeyProviderEdit(null, null, config));
+            var extra = OpenEmpty with { Outcome = KeyOutcome.Failed, OperationProblem = new(KeyStage.Add, -34018) };
+            await ExchangeAsync(client, KeyAction.SaveProvider, ticket, body + "\0fixture-denied", extra);
+            Require(registry.CustomBindings().Count == 0, "лишнее подключение после отказа");
             vault.NextWriteError = new KeyStorageException(KeyStage.Add, -34018);
             var failed = OpenEmpty with { Outcome = KeyOutcome.Failed, CloudProblem = new(KeyStage.Add, -34018) };
             await ExchangeAsync(client, KeyAction.AddCloud, ticket, "fixture-denied", failed);
@@ -373,11 +380,13 @@ internal static class KeyServiceTests {
     }
 
     private static async Task<Guid> ReceiveAsync(Stream client, Guid ticket, KeyReceipt expected) {
-        byte[] reply = new byte[29];
+        byte[] reply = new byte[KeyReceipt.Size];
         await client.ReadExactlyAsync(reply).AsTask().WaitAsync(Timeout);
         var received = new KeyReceipt((KeyOutcome)reply[0], (KeySlot)reply[17], (KeySlot)reply[18],
             new((KeyStage)reply[19], BinaryPrimitives.ReadInt32LittleEndian(reply.AsSpan(20))),
-            new((KeyStage)reply[24], BinaryPrimitives.ReadInt32LittleEndian(reply.AsSpan(25))));
+            new((KeyStage)reply[24], BinaryPrimitives.ReadInt32LittleEndian(reply.AsSpan(25))),
+            OperationProblem: KeyProblem.Read(reply.AsSpan(KeyReceipt.ProblemOffset)));
+        Require(BinaryPrimitives.ReadUInt16LittleEndian(reply.AsSpan(KeyReceipt.LengthOffset)) == 0, "лишнее описание записи");
         var actual = new Guid(reply.AsSpan(1, 16));
         bool correct = expected.Outcome switch {
             KeyOutcome.Opened => actual != Guid.Empty,

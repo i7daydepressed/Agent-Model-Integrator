@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Ami.Configuration;
 using Ami.Dto;
 using Ami.Exceptions;
@@ -12,7 +13,8 @@ internal sealed class KeyService(
     ConnectionRegistry registry,
     Func<CancellationToken, Task<bool>> confirm,
     TimeProvider clock,
-    Func<string, CancellationToken, Task<KeyProblem>>? restore = null) {
+    Func<string, CancellationToken, Task<KeyProblem>>? restore = null,
+    Func<string, CancellationToken, Task>? refresh = null) {
     private Guid ticket;
     private long issued;
 
@@ -25,7 +27,9 @@ internal sealed class KeyService(
                 KeyAction action = (KeyAction)header[0];
                 Guid token = new(header.AsSpan(1, 16));
                 int size = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(17));
-                if (size > KeyTransport.Maximum || !Enum.IsDefined(action)) {
+                bool custom = action is KeyAction.SaveProvider or KeyAction.RemoveProvider or KeyAction.RestoreProvider;
+                int limit = custom ? KeyTransport.Maximum + KeyProviderEdit.MaxMetadata + 1 : KeyTransport.Maximum;
+                if (size > limit || !Enum.IsDefined(action)) {
                     return;
                 }
                 if (action == KeyAction.Open && size == 0 && token == Guid.Empty) {
@@ -62,11 +66,22 @@ internal sealed class KeyService(
                 } else {
                     byte[] bytes = new byte[size];
                     KeyReceipt response;
+                    string? provider = null;
                     try {
                         await stream.ReadExactlyAsync(bytes, stopping);
-                        response = Change(action, token, bytes);
+                        response = custom ? ChangeProvider(action, token, bytes, out provider) : Change(action, token, bytes);
                     } finally {
                         CryptographicOperations.ZeroMemory(bytes);
+                    }
+                    if (action == KeyAction.RestoreProvider && provider is not null) {
+                        reading = stream.ReadExactlyAsync(header, stopping).AsTask();
+                        response = await RestoreAsync(provider, token, reading, stopping);
+                        await ReplyAsync(stream, response, stopping);
+                        continue;
+                    }
+                    if (action == KeyAction.SaveProvider && response.Outcome == KeyOutcome.Saved &&
+                        refresh is not null && provider is not null) {
+                        await refresh(provider, stopping);
                     }
                     await ReplyAsync(stream, response, stopping);
                 }
@@ -139,14 +154,18 @@ internal sealed class KeyService(
             if (registry.Revision(provider) != revision) {
                 return current with { Outcome = KeyOutcome.Changed };
             }
-            KeySlot slot = provider == "cloudru" ? current.Cloud : current.Sber;
-            KeyProblem problem = provider == "cloudru" ? current.CloudProblem : current.SberProblem;
+            KeyProviderEntry? custom = current.Providers?.SingleOrDefault(item => item.Id == provider);
+            KeySlot slot = custom?.Slot ?? (provider == "cloudru" ? current.Cloud : current.Sber);
+            KeyProblem problem = custom?.Problem ?? (provider == "cloudru" ? current.CloudProblem : current.SberProblem);
             if (response.Status == -128) {
                 return current with { Outcome = KeyOutcome.AccessCancelled };
             }
             if (response.Stage != KeyStage.None) {
                 if (response.Status != 0 && problem.Stage == KeyStage.Approval) {
                     var denied = new KeyProblem(KeyStage.Approval, response.Status);
+                    if (custom is not null) {
+                        return Describe(KeyOutcome.AccessFailed, provider, denied);
+                    }
                     return provider == "cloudru" ? current with { CloudProblem = denied } : current with { SberProblem = denied };
                 }
                 return current;
@@ -155,6 +174,43 @@ internal sealed class KeyService(
                 return current with { Outcome = KeyOutcome.Restored };
             }
             return problem.Stage == KeyStage.Approval ? current with { Outcome = KeyOutcome.TemporaryAccess } : current;
+        }
+    }
+
+    private KeyReceipt ChangeProvider(KeyAction action, Guid token, byte[] bytes, out string? provider) {
+        provider = null;
+        lock (registry.Gate) {
+            if (!Authorized(token)) {
+                ticket = Guid.Empty;
+                return KeyReceipt.Denied;
+            }
+            int separator = Array.IndexOf(bytes, (byte)0);
+            if (separator is < 1 or > KeyProviderEdit.MaxMetadata ||
+                KeyProviderEdit.Parse(bytes.AsSpan(0, separator)) is not KeyProviderEdit edit) {
+                return Describe(KeyOutcome.Invalid);
+            }
+            int length = bytes.Length - separator - 1;
+            if (action == KeyAction.RestoreProvider) {
+                if (length != 0 || edit.Config is not null || edit.Id is not string id ||
+                    !KeyProviderConfig.IsCustom(id) || edit.Revision is null || registry.Revision(id) != edit.Revision) {
+                    return Describe(KeyOutcome.Changed);
+                }
+                provider = id;
+                return KeyReceipt.Denied;
+            }
+            if (length > KeyTransport.Maximum || bytes.AsSpan(separator + 1).ContainsAnyExceptInRange((byte)0, (byte)127)) {
+                return Describe(KeyOutcome.Invalid);
+            }
+            try {
+                string key = Encoding.ASCII.GetString(bytes, separator + 1, length);
+                KeyOutcome outcome = registry.EditProvider(edit, key, action == KeyAction.RemoveProvider, out string id);
+                provider = id;
+                return Describe(outcome);
+            } catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException) {
+                // у неудачной новой записи еще нет карточки в списке
+                KeyProblem failure = error is KeyStorageException storage ? storage.Problem : new KeyProblem(KeyStage.Settings);
+                return Describe(KeyOutcome.Failed) with { OperationProblem = failure };
+            }
         }
     }
 
@@ -215,17 +271,29 @@ internal sealed class KeyService(
                 sberProblem = problem;
             }
         }
-        return new(outcome, cloud, sber, cloudProblem, sberProblem);
+        var entries = new List<KeyProviderEntry>();
+        foreach ((string id, ProviderBinding binding) in registry.CustomBindings()) {
+            KeySlot slot = Inspect(id, out KeyProblem issue);
+            if (id == provider && problem.Stage != KeyStage.None) {
+                issue = problem;
+            }
+            entries.Add(new KeyProviderEntry(id, binding.Revision, binding.Custom!, slot, issue));
+        }
+        return new(outcome, cloud, sber, cloudProblem, sberProblem, entries.Count == 0 ? null : entries.ToArray());
     }
 
     private async Task ReplyAsync(Stream stream, KeyReceipt receipt, CancellationToken stopping) {
-        byte[] reply = new byte[KeyReceipt.Size];
+        byte[] extra = receipt.Providers is null ? [] : JsonSerializer.SerializeToUtf8Bytes(receipt.Providers);
+        byte[] reply = new byte[KeyReceipt.Size + extra.Length];
+        BinaryPrimitives.WriteUInt16LittleEndian(reply.AsSpan(KeyReceipt.LengthOffset), checked((ushort)extra.Length));
+        extra.CopyTo(reply, KeyReceipt.Size);
         reply[0] = (byte)receipt.Outcome;
         ticket.TryWriteBytes(reply.AsSpan(1));
         reply[17] = (byte)receipt.Cloud;
         reply[18] = (byte)receipt.Sber;
         receipt.CloudProblem.Write(reply.AsSpan(KeyReceipt.CloudProblemOffset));
         receipt.SberProblem.Write(reply.AsSpan(KeyReceipt.SberProblemOffset));
+        receipt.OperationProblem.Write(reply.AsSpan(KeyReceipt.ProblemOffset));
         try {
             await stream.WriteAsync(reply, stopping);
         } finally {

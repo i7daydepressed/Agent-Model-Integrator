@@ -9,6 +9,7 @@ namespace Ami.Services;
 // общий каталог не знает имен профилей Codex или адресов поставщиков
 internal sealed class ModelCatalogService : IDisposable {
     private readonly ConnectionRegistry registry;
+    private readonly Func<string, KeyProviderConfig, ChatCompletionsProvider>? testClient;
     private readonly Dictionary<string, IModelProvider> providers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ProviderSnapshot> snapshots = new(StringComparer.Ordinal);
     private readonly HashSet<string> deferred = new(StringComparer.Ordinal);
@@ -29,12 +30,19 @@ internal sealed class ModelCatalogService : IDisposable {
         }
     }
 
-    public ModelCatalogService(ConnectionRegistry registry, IEnumerable<IModelProvider> clients) {
+    public ModelCatalogService(
+        ConnectionRegistry registry,
+        IEnumerable<IModelProvider> clients,
+        Func<string, KeyProviderConfig, ChatCompletionsProvider>? testClient = null) {
+        this.testClient = testClient;
         this.registry = registry;
         foreach (IModelProvider provider in clients) {
             if (!ProviderId.IsValid(provider.Id) || !providers.TryAdd(provider.Id, provider)) {
                 throw new InvalidDataException();
             }
+        }
+        foreach ((string id, ProviderBinding binding) in registry.CustomBindings()) {
+            providers.Add(id, CreateCustom(id, binding.Custom!));
         }
         // после перезапуска права доступны лишь после актуальной сверки каталога
         foreach (string id in providers.Keys) {
@@ -43,11 +51,23 @@ internal sealed class ModelCatalogService : IDisposable {
         registry.KeyChanged += Invalidate;
     }
 
+    private IModelProvider CreateCustom(string id, KeyProviderConfig config) {
+        return new CustomModelProvider(id, config, testClient?.Invoke(id, config));
+    }
+
+    // вызов под блокировкой реестра, старый клиент не получает новый ключ
     private void Invalidate(string id) {
-        if (!providers.ContainsKey(id)) {
+        CancelUpdate(id);
+        if (KeyProviderConfig.IsCustom(id)) {
+            if (providers.Remove(id, out IModelProvider? old)) {
+                old.Dispose();
+            }
+            if (registry.CustomBindings().TryGetValue(id, out ProviderBinding? binding)) {
+                providers.Add(id, CreateCustom(id, binding.Custom!));
+            }
+        } else if (!providers.ContainsKey(id)) {
             return;
         }
-        CancelUpdate(id);
         deferred.Remove(id);
         snapshots.Remove(id);
         registry.SuspendCatalog(id);
@@ -105,7 +125,7 @@ internal sealed class ModelCatalogService : IDisposable {
                 return SelectionResult.Reject(SelectionError.NotConfigured);
             }
             if (!snapshots.TryGetValue(client.Id, out ProviderSnapshot? snapshot) || snapshot.Revision != revision ||
-                snapshot.Status is CatalogStatus.Failed or CatalogStatus.Stale) {
+                snapshot.Status is not (CatalogStatus.Ready or CatalogStatus.Empty or CatalogStatus.AccessDenied)) {
                 return SelectionResult.Reject(SelectionError.Unavailable);
             }
             if (snapshot.Status == CatalogStatus.AccessDenied) {
@@ -193,17 +213,25 @@ internal sealed class ModelCatalogService : IDisposable {
     }
 
     public Task RefreshAllAsync(CancellationToken cancellation) {
-        return Task.WhenAll(providers.Keys.Select(id => RefreshAsync(id, cancellation)));
+        string[] ids;
+        lock (registry.Gate) {
+            ids = providers.Keys.ToArray();
+        }
+        return Task.WhenAll(ids.Select(id => RefreshAsync(id, cancellation)));
     }
 
     public async Task RefreshAsync(string providerId, CancellationToken cancellation) {
-        IModelProvider provider = providers[providerId];
+        IModelProvider provider;
         Guid revision;
         Task<IReadOnlyList<ProviderModel>> loading;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
         lock (registry.Gate) {
             cancellation.ThrowIfCancellationRequested();
+            if (!providers.TryGetValue(providerId, out IModelProvider? active)) {
+                return;
+            }
+            provider = active;
             CancelUpdate(providerId);
             if (registry.Revision(providerId) is not Guid current) {
                 snapshots.Remove(providerId);
@@ -263,7 +291,15 @@ internal sealed class ModelCatalogService : IDisposable {
                     bool denied = error is HttpRequestException {
                         StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
                     };
-                    Failed(providerId, revision, denied);
+                    CatalogStatus? detail = provider is CustomModelProvider ? error switch {
+                        HttpRequestException { StatusCode: HttpStatusCode.NotFound or
+                            HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented } => CatalogStatus.NoCatalog,
+                        HttpRequestException { StatusCode: >= HttpStatusCode.MultipleChoices and < HttpStatusCode.BadRequest }
+                            => CatalogStatus.Redirected,
+                        InvalidDataException => CatalogStatus.Incompatible,
+                        _ => null
+                    } : null;
+                    Failed(providerId, revision, denied, detail);
                 }
             }
         } finally {
@@ -287,7 +323,7 @@ internal sealed class ModelCatalogService : IDisposable {
         return updates.GetValueOrDefault(id) == update && registry.Revision(id) == revision;
     }
 
-    private void Failed(string id, Guid revision, bool denied) {
+    private void Failed(string id, Guid revision, bool denied, CatalogStatus? detail = null) {
         deferred.Remove(id);
         registry.SuspendCatalog(id);
         IReadOnlyDictionary<string, ProviderModel> previous =
@@ -296,7 +332,7 @@ internal sealed class ModelCatalogService : IDisposable {
                 : new Dictionary<string, ProviderModel>();
         CatalogStatus state = denied ? CatalogStatus.AccessDenied :
             previous.Count == 0 ? CatalogStatus.Failed : CatalogStatus.Stale;
-        snapshots[id] = new ProviderSnapshot(revision, state, previous, old?.Revision == revision ? old.RefreshedAt : null);
+        snapshots[id] = new ProviderSnapshot(revision, detail ?? state, previous, old?.Revision == revision ? old.RefreshedAt : null);
         Version++;
     }
 

@@ -76,7 +76,8 @@ internal static class ManagedService {
                 using var keys = KeyTransport.Receive();
                 Task keyLoop = Task.CompletedTask;
                 if (keys is not null && connection is not null) {
-                    var editor = new KeyService(connection.Registry, confirmOwner ?? owner.ConfirmAsync, TimeProvider.System, restore);
+                    var editor = new KeyService(connection.Registry, confirmOwner ?? owner.ConfirmAsync,
+                        TimeProvider.System, restore, connection.Catalog.RefreshAsync);
                     keyLoop = editor.RunAsync(keys, lifetime.Token);
                 }
                 try {
