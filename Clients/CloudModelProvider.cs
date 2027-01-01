@@ -37,7 +37,10 @@ internal sealed class CloudModelProvider : IModelProvider {
             return new ProviderModel(model.Id, route.DisplayName, ["none"], model.ContextWindow ?? 1000000,
                 route.CacheConvention, true);
         }
-        return model with { CacheConvention = route.CacheConvention };
+        return model with {
+            CacheConvention = route.CacheConvention,
+            ContextWindow = model.UnavailableReason is null ? model.ContextWindow ?? 1_000_000 : model.ContextWindow
+        };
     }
 
     public Task<HttpResponseMessage> SendAsync(string key, byte[] payload, CancellationToken cancellation) {

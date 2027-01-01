@@ -5,6 +5,7 @@ namespace Ami.Tests;
 
 internal sealed class MemoryVault : IProviderVault {
     private readonly Dictionary<string, string> keys = new(StringComparer.Ordinal);
+    public string? DeniedProvider { get; set; }
     public bool Locked { get; set; }
     public bool LockAfterWrite { get; set; }
     public KeyStorageException? NextWriteError { get; set; }
@@ -13,6 +14,9 @@ internal sealed class MemoryVault : IProviderVault {
     public string? Read(string providerId) {
         if (Locked) {
             throw new IOException();
+        }
+        if (DeniedProvider == providerId) {
+            throw new KeyStorageException(Ami.Dto.KeyStage.Read, -25293);
         }
         return keys.GetValueOrDefault(providerId);
     }

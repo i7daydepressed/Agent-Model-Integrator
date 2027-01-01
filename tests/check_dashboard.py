@@ -22,9 +22,10 @@ import check_sber
 from check_service import ALIAS, MODEL, request, require
 
 
-PROVIDER_FIELDS = {"id", "name", "status", "refreshedAt", "deferred", "keyRejected", "models", "total"}
+PROVIDER_FIELDS = {"id", "name", "status", "refreshedAt", "deferred", "keyRejected", "models", "total",
+                   "view", "pages", "matches", "unknownCount", "unavailableCount"}
 MODEL_FIELDS = {"id", "name", "available", "verified", "answeredAt", "error", "retryAt", "search", "token",
-                "suspended", "unavailableReason", "probeEffort"}
+                "suspended", "unavailableReason", "probeEffort", "probe", "settings"}
 
 
 def utc(value):
@@ -77,10 +78,9 @@ class Control:
         return dashboard
 
     def validate(self, data, outcome):
-        require(isinstance(data, dict) and set(data) == {"outcome", "providers", "page", "pages", "searchLinked"}
+        require(isinstance(data, dict) and set(data) == {"outcome", "providers", "searchLinked"}
                 and data["outcome"] == outcome, "Результат действия панели")
-        require(type(data["searchLinked"]) is bool and type(data["page"]) is int and type(data["pages"]) is int
-                and 0 <= data["page"] < data["pages"], "Страницы или связь клиента поиска")
+        require(type(data["searchLinked"]) is bool, "Связь клиента поиска")
         check_catalog.safe(data, self.service)
         text = json.dumps(data, ensure_ascii=False)
         require(not any(value in text for value in ("fixture-service", "fixture-rotated", "fixture-private",
@@ -95,7 +95,11 @@ class Control:
                     and type(provider["deferred"]) is bool and isinstance(provider["models"], list)
                     and type(provider["keyRejected"]) is bool
                     and type(provider["total"]) is int and provider["total"] >= len(provider["models"])
-                    and len(provider["models"]) == max(0, min(12, provider["total"] - data["page"] * 12)),
+                    and 0 <= provider["matches"] <= provider["total"]
+                    and provider["pages"] == max(1, (provider["matches"] + 4) // 5)
+                    and provider["view"]["providerId"] == provider["id"]
+                    and 0 <= provider["view"]["page"] < provider["pages"]
+                    and len(provider["models"]) == min(5, provider["matches"] - provider["view"]["page"] * 5),
                     "Поля подключения панели")
             ids.add(provider["id"])
             utc(provider["refreshedAt"])
@@ -121,6 +125,10 @@ class Control:
                         "Токен действия панели")
                 if token is not None:
                     tokens.add(token)
+
+    def view(self, page=0, provider="cloudru", **filters):
+        view = dict(providerId=provider, page=page, **filters)
+        return self.command("view-" + json.dumps(view))
 
     def toggle(self, model, allow, outcome="ok"):
         require(isinstance(model["token"], str), "Нет токена действия")
@@ -354,27 +362,31 @@ def paged(dll, root):
     with check_catalog.providers() as (cloud, sber):
         cloud.models.extend(dict(id=f"Fixture/Page{index:02d}", display_name=f"Page {index}",
                                  efforts=["none"], context_window=8192, supports_tools=False, available=True)
-                            for index in range(15))
+                            for index in range(111))
         with check_catalog.catalog_service(dll, root / "pages", cloud, sber) as service:
             control = Control(service, cloud, sber)
             aliases = check_catalog.catalog(service, cloud, sber)
             for mock in (cloud, sber):
                 check_catalog.bind(mock, aliases)
-            first = control.command("dashboard-0")
-            second = control.command("dashboard-1")
-            require(first["page"] == 0 and second["page"] == 1 and first["pages"] == second["pages"] == 2,
-                    "Границы страниц")
-            require(len(cards(first, cloud.provider)) == 12 and len(cards(second, cloud.provider)) == 7
-                    and not cards(second, sber.provider), "Число карточек на каждой странице")
-            combined = set(cards(first, cloud.provider)) | set(cards(second, cloud.provider))
-            require(combined == {row["id"] for row in cloud.models}
-                    and not set(cards(first, cloud.provider)) & set(cards(second, cloud.provider)),
+            first = control.view()
+            second = control.view(1)
+            pages = [first, second] + [control.view(i) for i in range(2, 23)]
+            require(all(entry(page, "cloudru")["pages"] == 23 and len(cards(page, "cloudru")) == 5 and
+                        entry(page, "sber") == entry(first, "sber") for page in pages), "Страницы двух провайдеров")
+            combined = [name for page in pages for name in cards(page, "cloudru")]
+            require(len(combined) == 115 and set(combined) == {row["id"] for row in cloud.models},
                     "Пропущена или повторена карточка на страницах")
-            require(control.command() == second and
-                    page_content(control.command("dashboard-999")) == page_content(second),
+            require(control.command() == pages[-1] and page_content(control.view(999)) == page_content(pages[-1]),
                     "Текущая и предельная страницы")
-            control.command("dashboard-invalid", "failed")
-            returned = control.command("dashboard-0")
+            control.command("view-invalid", "failed")
+            require(list(cards(control.view(query="page 110"), "cloudru")) == ["Fixture/Page110"], "Поиск по названию")
+            require(list(cards(control.view(query="FIXTURE/PAGE110"), "cloudru")) == ["Fixture/Page110"], "Поиск по ID")
+            require(entry(control.view(unavailable=False), "cloudru")["matches"] == 114, "Свернутая группа")
+            found = control.view(query="disabled", unavailable=False)
+            require(list(cards(found, "cloudru")) == [check_catalog.OFFLINE], "Поиск внутри свернутой группы")
+            require(entry(control.view(filter="available"), "cloudru")["matches"] == 114, "Фильтр доступности")
+            require(not cards(control.view(query="нет совпадений"), "cloudru"), "Пустой результат поиска")
+            returned = control.view()
             require(page_content(returned) == page_content(first), "Возврат на первую страницу")
             control.toggle(card(first, "cloudru", cloud.primary), True, "stale")
             require(not card(control.command(), "cloudru", cloud.primary)["search"], "Токен прежней страницы принят")
@@ -382,18 +394,18 @@ def paged(dll, root):
             distant = next(iter(cards(second, "cloudru")))
             check_catalog.check_call(service, cloud)
             check_catalog.check_call(service, cloud, distant)
-            before_first = control.command("dashboard-0")
-            before_second = control.command("dashboard-1")
+            before_first = control.view(0)
+            before_second = control.view(1)
             accepted(card(before_first, "cloudru", cloud.primary))
             accepted(card(before_second, "cloudru", distant))
-            control.command("dashboard-0")
+            control.view(0)
             cloud.mode = 401
             count, other = len(cloud.calls), sber.connections
             failure = check_catalog.post(service, check_catalog.payload(cloud, cloud.slugs[cloud.primary]), 401)
             require(failure["error"]["code"] == "provider_auth" and len(cloud.calls) == count + 1 and
                     sber.connections == other, "401 ушла на другой маршрут или повторилась")
             failed_first = control.command()
-            failed_second = control.command("dashboard-1")
+            failed_second = control.view(1)
             for page, model_id, previous in ((failed_first, cloud.primary, before_first),
                                              (failed_second, distant, before_second)):
                 row = card(page, "cloudru", model_id)
@@ -405,14 +417,14 @@ def paged(dll, root):
             check_catalog.check_call(service, cloud, distant)
             recovered_second = control.command()
             accepted(card(recovered_second, "cloudru", distant), card(before_second, "cloudru", distant))
-            recovered_first = control.command("dashboard-0")
+            recovered_first = control.view(0)
             rejected = card(recovered_first, "cloudru", cloud.primary)
             require(all(not entry(page, "cloudru")["keyRejected"] and not entry(page, "sber")["keyRejected"]
                         for page in (recovered_first, recovered_second)) and not rejected["verified"] and
                     rejected["error"] == "provider_auth" and
                     rejected["answeredAt"] == card(before_first, "cloudru", cloud.primary)["answeredAt"],
                     "Ответ другой модели не снял отказ ключа или подтвердил прежнюю модель")
-        print("PASS  страницы по 12 моделей, непересекающиеся карточки и чтение без сети")
+        print("PASS  115 моделей, 23 страницы по пять, фильтры, поиск по ID и имени, непересекающиеся карточки и чтение без сети")
         print("PASS  отказ ключа на обеих страницах, успешный ответ другой модели снял отказ ключа")
 
 
@@ -427,11 +439,12 @@ def studio(dll, root):
         for model in check_sber.SBER_MODELS:
             row = card(data, "sber", model)
             require(row["available"] and not row["verified"] and not row["search"], "Начальное состояние модели Sber")
-        for model in (check_sber.OMNI, check_sber.UNKNOWN):
-            row = card(data, "sber", model)
-            require(not row["available"] and not row["verified"] and not row["search"] and
-                    row["unavailableReason"] == "capabilities_unknown" and row["token"] is None,
-                    "Неподтверждённая модель получила разрешение")
+        row = card(data, "sber", check_sber.UNKNOWN)
+        require(not row["available"] and not row["verified"] and not row["search"] and
+                row["unavailableReason"] == "capabilities_unknown" and row["settings"]["needsMode"],
+                "Неподтверждённая модель получила разрешение")
+        omni = card(data, "sber", check_sber.OMNI)
+        require(omni["available"] and not omni["settings"]["canUseTools"], "Текстовая модель недоступна")
         for mock, model in ((cloud, MODEL), (sber, check_sber.SBER708), (sber, check_sber.SBER37)):
             check_sber.call(service, mock, model, aliases[model])
             accepted(card(control.command(), mock.provider, model))
@@ -470,6 +483,17 @@ def studio(dll, root):
         require((cloud.reads, sber.reads) == (reads[0]+1, reads[1]+1) and
                 entry(refreshed, "sber")["status"] == "ready" and not entry(refreshed, "sber")["deferred"],
                 "Отложенный каталог не обновился")
+        folded = control.view(provider="sber", unknown=False)
+        require(set(cards(folded, "sber")) == {*check_sber.SBER_MODELS, check_sber.OMNI}, "Свернутая группа Sber")
+        found = control.view(provider="sber", unknown=False, query="Omni")
+        require(set(cards(found, "sber")) == {check_sber.OMNI}, "Поиск в свернутой группе Sber")
+        data = control.view(provider="sber")
+        for mock, model in ((cloud, MODEL), (sber, check_sber.SBER708)):
+            mock.mode = "probe"
+            token = card(data, mock.provider, model)["token"]
+            data = control.command("probe-" + token, network=True)
+        require(card(data, "cloudru", MODEL)["probe"]["answer"] == "43" and
+                card(data, "sber", check_sber.SBER708)["probe"]["answer"] == "47", "Смешались две 708B")
         print("PASS  Cloud.ru, Sber 708B/37B и неизвестные модели, занятой и восстановленный каталог")
 
 
@@ -572,6 +596,9 @@ def access_checks(dll, root):
         command = "probe-" + row["token"]
         checked = control.command(command, network=True)
         accepted(card(checked, "cloudru", MODEL))
+        result = card(checked, "cloudru", MODEL)["probe"]
+        require(result["answer"] == "43" and result["inputTokens"] == 5 and result["outputTokens"] == 2 and
+                result["elapsedMs"] >= 0 and utc(result["finishedAt"]) and result["error"] is None, "Данные ответа")
         control.command(command, "stale")
         control.command("probe-" + uuid.uuid4().hex, "stale")
         outdated = card(checked, "sber", check_catalog.HIGH)
@@ -581,6 +608,8 @@ def access_checks(dll, root):
         require(high["probeEffort"] == "high", "Доступен только high")
         checked = control.command("probe-" + high["token"], network=True)
         accepted(card(checked, "sber", check_catalog.HIGH))
+        require(card(checked, "sber", check_catalog.HIGH)["probe"]["effort"] == "high" and
+                card(checked, "cloudru", MODEL)["probe"] == result, "Выбор усилия и сохранность ответа после обновления")
         require(cloud.calls == [(MODEL, "none")] and sber.calls == [(check_catalog.HIGH, "high")],
                 "Повтор или подмена модели при проверке")
         sber.mode = "timeout"
@@ -594,7 +623,9 @@ def access_checks(dll, root):
             try:
                 require(sber.waiting.wait(3), "Проверка не дошла до имитатора")
                 service.child.stdin.write(("cancel-" + request_id + "\n").encode())
-                future.result(timeout=5)
+                stopped = card(future.result(timeout=5), "sber", check_catalog.PLAIN)
+                require(stopped["probe"]["error"] == "cancelled" and stopped["probe"]["answer"] is None,
+                        "Результат отмененной проверки")
                 require(sber.cancelled.wait(2), "Проверка продолжилась после отмены")
             finally:
                 sber.release.set()
@@ -603,13 +634,60 @@ def access_checks(dll, root):
             token = card(control.command(), "sber", check_catalog.PLAIN)["token"]
             failed = control.command("probe-" + token, "probe_failed", network=True)
             state = card(failed, "sber", check_catalog.PLAIN)
-            require(not state["verified"] and state["error"], "Отказ выдан за подтверждение")
+            require(not state["verified"] and state["error"] and state["probe"]["answer"] is None
+                    and state["probe"]["error"] == state["error"], "Отказ выдан за подтверждение")
             if failure == 429:
                 require(state["error"] == "provider_limit", "Не распознан лимит")
             accepted(card(failed, "cloudru", MODEL))
         require(entry(failed, "sber")["keyRejected"] and len(sber.calls) == 5 and len(cloud.calls) == 1,
                 "Проверка доступа смешала ключи или повторила запрос")
         print("PASS  проверка доступа, none и high, устаревшая строка, отмена, 429, неверный ответ и 401")
+
+
+def probe_session(dll, root):
+    state = root / "probe-session"
+    marker = "distinct-model-answer"
+    with check_catalog.providers() as (cloud, sber):
+        with check_catalog.catalog_service(dll, state, cloud, sber) as service:
+            control = Control(service, cloud, sber)
+
+            def check(mock, outcome="ok"):
+                token = card(control.command(), mock.provider, check_catalog.PLAIN)["token"]
+                result = control.command("probe-" + token, outcome, network=True)
+                return card(result, mock.provider, check_catalog.PLAIN)["probe"]
+
+            cloud.reply = marker
+            first = check(cloud)
+            sber.reply = "104"
+            sber.mode = "no-counters"
+            other = check(sber)
+            require(first["answer"] == marker and other["answer"] == "104" and
+                    other["inputTokens"] is None and other["outputTokens"] is None, "Ответ или пропущенные счетчики")
+            sber.mode = "ready"
+            page = control.command("reload", network=True)
+            require(card(page, "cloudru", check_catalog.PLAIN)["probe"] == first and
+                    card(page, "sber", check_catalog.PLAIN)["probe"] == other, "Смешались одинаковые модели")
+            sber.mode = 429
+            failure = check(sber, "probe_failed")
+            require(failure["answer"] is None and failure["error"] == "provider_limit", "Старый ответ после отказа")
+            sber.mode = "ready"
+            require(check(sber)["answer"] == "104", "Повтор после отказа")
+            sber.mode = "zero-counters"
+            counted = check(sber)
+            require(counted["inputTokens"] == 0 and counted["outputTokens"] == 0, "Нулевые счетчики пропали")
+            sber.mode = "ready"
+            service.command("rotate-sber")
+            sber.key += "-rotated"
+            page = control.command("reload", network=True)
+            require(card(page, "sber", check_catalog.PLAIN)["probe"] is None and
+                    card(page, "cloudru", check_catalog.PLAIN)["probe"] == first, "Ответ после смены ключа")
+        require(all(marker.encode() not in f.read_bytes() for f in state.rglob("*") if f.is_file()),
+                "Ответ записан в файлы службы")
+        sber.key = "fixture-sber"
+        with check_catalog.catalog_service(dll, state, cloud, sber) as service:
+            page = Control(service, cloud, sber).command()
+            require(card(page, "cloudru", check_catalog.PLAIN)["probe"] is None, "Ответ сохранился между запусками")
+    print("PASS  отдельные ответы, пропущенные счетчики, замена ключа и чистая проверка после перезапуска")
 
 
 def model_commands(dll, root):
@@ -661,10 +739,107 @@ def model_commands(dll, root):
         print("PASS  команды catalog и ask, совпадающие ID, неверный выбор, лимит и удаление ключа")
 
 
+def model_settings(dll, root):
+    state = root / "model-settings"
+    model = check_sber.SBER37
+    unknown = check_sber.UNKNOWN
+
+    def edit(data, identity, value, outcome="ok"):
+        token = card(data, "sber", identity)["token"]
+        content = json.dumps(value) if value is not None else "reset"
+        return control.command("model-" + token + "-" + content, outcome)
+
+    def published():
+        return {row["slug"]: row for row in service.catalog()["models"]}
+
+    with check_sber.providers() as (cloud, sber):
+        with check_catalog.catalog_service(dll, state, cloud, sber, only="studio") as service:
+            control = Control(service, cloud, sber)
+            aliases, _ = check_sber.catalog(service, cloud, sber)
+            original = published()
+            page = control.command()
+            for invalid in (dict(window=200000, threshold=190001), dict(window=0), dict(window=1000001),
+                            dict(threshold=1), dict(window=200000, threshold=-1), dict(window=1.5)):
+                page = edit(page, model, dict(mode="default", **invalid), "failed")
+            require(published() == original, "Изменения после отказа настройки")
+            previous = page
+            page = edit(page, model, dict(mode="default", window=200000, threshold=150000))
+            page = edit(previous, model, None, "stale")
+            page = edit(page, unknown, dict(mode="default", window=8192), "failed")
+            page = edit(page, unknown, dict(mode="text", window=8192, threshold=4096))
+            row = card(page, "sber", unknown)
+            require(row["available"] and not row["verified"], "Ложная проверка доступа при настройке")
+            control.toggle(row, True, "failed")
+            page = control.command("reload", network=True)
+            active = published()
+            slug, = set(active) - set(original)
+            require(not active[slug]["supports_search_tool"] and active[slug]["context_window"] == 8192
+                    and active[slug]["auto_compact_token_limit"] == 4096, "Новый профиль в Codex")
+            for alias in original:
+                if alias != aliases[model]:
+                    require(original[alias] == active[alias], "Изменена соседняя модель")
+            changed = active[aliases[model]]
+            require(changed["context_window"] == 200000 and changed["auto_compact_token_limit"] == 150000,
+                    "Пользовательский порог после обновления каталога")
+            text = check_sber.payload(sber, slug, tools=[check_sber.TOOL], tool_choice="auto")
+            reply, _ = check_sber.response(service, text)
+            require(reply["output"][0]["content"][0]["text"] == "61", "Текст через новый профиль")
+        file = state / "model-settings.json"
+        require(file.stat().st_mode & 0o777 == 0o600 and sber.key not in file.read_text(),
+                "Неверные права или ключ в настройках модели")
+        with check_catalog.catalog_service(dll, state, cloud, sber, only="studio") as service:
+            control = Control(service, cloud, sber)
+            require(published() == active, "Потеря настроек после перезапуска")
+            page = edit(control.command(), model, None)
+            require(published()[aliases[model]] == original[aliases[model]], "Сброс порога")
+            page = edit(page, unknown, dict(mode="tools", window=8192))
+            require(published()[slug]["supports_search_tool"], "Ручная настройка функций")
+            page = control.toggle(card(page, "sber", unknown), True)
+            page = edit(page, unknown, None, "failed")
+            page = control.toggle(card(page, "sber", unknown), False)
+            page = edit(page, unknown, None)
+            require(published() == original, "Отмена ручной активации")
+            edit(page, unknown, dict(mode="text", window=8192))
+            service.command("rotate-sber")
+            sber.key += "-rotated"
+            page = control.command("reload", network=True)
+            require(published() == original and not card(page, "sber", unknown)["settings"]["custom"],
+                    "Возврат старого режима с другим ключом")
+    # один ID у двух подключений, затем источник ограничивает права
+    with check_catalog.providers() as (cloud, sber), check_catalog.catalog_service(
+            dll, root / "paired", cloud, sber) as service:
+        control = Control(service, cloud, sber)
+        page = control.command()
+        shared = check_catalog.HIGH
+        require(card(page, "sber", check_catalog.OFFLINE)["settings"] is None, "Настройка запрещенной модели")
+        page = edit(page, shared, dict(mode="default", window=8193), "failed")
+        page = edit(page, shared, dict(mode="default", window=6000, threshold=4400))
+        require(card(page, "cloudru", shared)["settings"]["current"]["window"] == 8192 and
+                card(page, "sber", shared)["settings"]["current"]["window"] == 6000, "Общий ID двух поставщиков")
+        control.toggle(card(page, "sber", shared), True)
+        source = next(item for item in sber.models if item["id"] == shared)
+        source.update(context_window=4000, supports_tools=False)
+        page = control.command("reload", network=True)
+        row = card(page, "sber", shared)
+        require(not row["search"] and row["settings"]["current"]["window"] == 4000, "Новое ограничение API")
+        del source["efforts"]
+        page = control.command("reload", network=True)
+        page = edit(page, shared, dict(mode="tools", window=4000), "failed")
+        require(not card(page, "sber", shared)["available"], "Игнорирование запрета функций")
+        page = edit(page, shared, dict(mode="text", window=4000))
+        source["available"] = False
+        page = control.command("reload", network=True)
+        require(card(page, "sber", shared)["settings"] is None and not card(page, "sber", shared)["available"],
+                "Локальный режим обошел отказ провайдера")
+    print("PASS  настройка окна и порога, отдельный ID, режимы, сброс, перезапуск и замена ключа")
+
+
 def run(dll):
     with tempfile.TemporaryDirectory(prefix="ami-dashboard-") as folder:
         root = Path(folder).resolve()
         access_checks(dll, root)
+        probe_session(dll, root)
+        model_settings(dll, root)
         model_commands(dll, root)
         regular(dll, root)
         cancel_reload(dll, root)

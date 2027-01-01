@@ -90,10 +90,13 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 "Адрес или размер запроса генерации")
         data = json.loads(self.rfile.read(size))
         mock = self.server
-        allowed = SBER_MODELS if mock.provider == "sber" else (MODEL,)
+        allowed = (*SBER_MODELS, OMNI, UNKNOWN) if mock.provider == "sber" else (MODEL,)
+        if data["model"] in (OMNI, UNKNOWN):
+            require(not set(data).intersection(("tools", "tool_choice", "parallel_tool_calls")),
+                    "В текстовый профиль переданы инструменты")
         require(data["model"] in allowed and data["stream"] is True and "reasoning_effort" not in data,
                 "Исходная модель или параметры генерации")
-        if mock.mode == "probe":
+        if mock.mode in ("probe", "probe-limit"):
             require(set(data) == {"model", "messages", "stream", "stream_options", "max_tokens"}
                     and data["max_tokens"] == 64 and data["stream_options"] == {"include_usage": True},
                     "Лишние поля проверки доступа")
@@ -159,6 +162,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
         if mock.mode == "unknown-cache":
             require(model == SBER37, "Неверная модель проверки кеша")
         prompt = 10 - mock.cached
+        if mock.mode == "codex" and getattr(mock, "next_total", None) is not None:
+            prompt = mock.next_total - 2
+            mock.next_total = None
         usage = dict(prompt_tokens=prompt, completion_tokens=2, total_tokens=prompt + 2,
                      prompt_tokens_details=dict(cached_tokens=mock.cached))
         if mock.mode == "unknown-cache":
@@ -174,6 +180,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
         model = data["model"]
         mock.calls.append((model, mock.mode, mock.cached))
         mode = mock.mode
+        if mode == "probe-limit":
+            self.json_reply(429, dict(error=dict(message=PRIVATE), key=mock.key))
+            return
         if mode in ("invalid-key", "expired-key"):
             code = "invalid_api_key" if mode == "invalid-key" else "expired_api_key"
             self.json_reply(401, dict(error=dict(code=code, message=PRIVATE), key=mock.key))
@@ -216,7 +225,7 @@ def providers():
     with receiver(Provider) as cloud, receiver(Provider) as sber:
         for mock, other, provider, identifiers, replies in (
             (cloud, sber, "cloudru", (MODEL,), {MODEL: "43"}),
-            (sber, cloud, "sber", (*SBER_MODELS, OMNI, UNKNOWN), {SBER708: "47", SBER37: "53"}),
+            (sber, cloud, "sber", (*SBER_MODELS, OMNI, UNKNOWN), {SBER708: "47", SBER37: "53", OMNI: "59", UNKNOWN: "61"}),
         ):
             mock.provider = provider
             mock.other = other
@@ -253,12 +262,13 @@ def catalog(service, cloud, sber, *, sber_status="ready"):
         require(set(rows) == set(sber.models), "Полный список моделей из Sber")
         for model in SBER_MODELS:
             row = rows[model]
-            require(row["efforts"] == ["none"] and row["context_window"] is None
+            require(row["efforts"] == ["none"] and row["context_window"] == 1_000_000
                     and row["supports_tools"] is True and row["unavailable_reason"] is None,
                     "Свойства поддерживаемой модели Sber")
-        for model in (OMNI, UNKNOWN):
-            require(rows[model]["unavailable_reason"] == "capabilities_unknown"
-                    and not rows[model]["verified"], "Модель с неизвестными возможностями доступна")
+        require(rows[UNKNOWN]["unavailable_reason"] == "capabilities_unknown" and not rows[UNKNOWN]["verified"],
+                "Модель с неизвестными возможностями доступна")
+        require(rows[OMNI]["unavailable_reason"] is None and rows[OMNI]["context_window"] == 131_072 and
+                not rows[OMNI]["supports_tools"], "Текстовый профиль Omni")
     elif sber_status in ("not_loaded", "no_key"):
         require(not rows, "Удалены ключ или прежний каталог")
     if sber_status == "access_denied":
@@ -272,7 +282,7 @@ def catalog(service, cloud, sber, *, sber_status="ready"):
     sber_cards = [row for row in codex["models"] if owners[row["slug"]] == "sber"]
     aliases = {MODEL: ALIAS}
     if sber_status == "ready":
-        require(len(sber_cards) == 2, "Модели Sber в Codex")
+        require(len(sber_cards) == 3, "Модели Sber в Codex")
         for model in SBER_MODELS:
             name = "Sber AI Studio · " + rows[model]["display_name"]
             cards = [row for row in sber_cards if row["display_name"] == name]
@@ -280,9 +290,14 @@ def catalog(service, cloud, sber, *, sber_status="ready"):
             card = cards[0]
             require(card["default_reasoning_level"] == "none" and
                     [item["effort"] for item in card["supported_reasoning_levels"]] == ["none"] and
-                    card["supports_search_tool"] is True and "context_window" not in card
-                    and "auto_compact_token_limit" not in card, "Свойства Sber в Codex")
+                    card["supports_search_tool"] is True and card["context_window"] == 1_000_000
+                    and card["effective_context_window_percent"] == 95
+                    and card["auto_compact_token_limit"] == 258_000, "Свойства Sber в Codex")
             aliases[model] = card["slug"]
+        omni, = [row for row in sber_cards if row["display_name"] == "Sber AI Studio · GigaChat 3.5 Omni · только текст"]
+        require(not omni["supports_search_tool"] and omni["context_window"] == 131_072
+                and "auto_compact_token_limit" not in omni, "Границы Omni")
+        aliases[OMNI] = omni["slug"]
     else:
         require(not sber_cards, "Недоступный поставщик остался в списке выбора")
     require(len(set(aliases.values())) == len(aliases), "Неоднозначный alias")
@@ -483,6 +498,15 @@ def run(dll):
             aliases, _ = catalog(service, cloud, sber)
             require((cloud.reads, sber.reads) == (1, 1) and not cloud.calls and not sber.calls,
                     "Начальная загрузка реального формата каталога")
+            question = payload(sber, aliases[OMNI], tools=[TOOL], tool_choice="auto")
+            answer, _ = response(service, question)
+            require(answer["output"][0]["content"][0]["text"] == "59", "Обычный текст через Omni")
+            for choice in ("required", {"type": "function", "name": "echo"}):
+                rejected(service, sber, dict(question, tool_choice=choice), 400, "unsupported_capability")
+            history = [dict(role="user", content=marker(sber)),
+                       dict(type="function_call", name="echo", call_id=CALL, arguments='{"n":1}'),
+                       dict(type="function_call_output", call_id=CALL, output="1")]
+            rejected(service, sber, dict(question, input=history), 400, "unsupported_capability")
             success_cases(service, cloud, MODEL, ALIAS)
             for model in SBER_MODELS:
                 success_cases(service, sber, model, aliases[model])

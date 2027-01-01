@@ -21,7 +21,7 @@ internal sealed class StatusWindow : Window {
     private readonly TextBlock title = Label("", 25, Ink, true);
     private readonly TextBlock detail = Label("", 14, Muted);
     private readonly TextBlock notice = Label("", 13, Warning);
-    private readonly TextBlock profileState = Label("", 14, Ink, true);
+    private readonly StackPanel profileState = new() { Spacing = 7 };
     private readonly MacKeyOwner sessionOwner = new();
     private bool watching;
     private KeyClient? keyClient;
@@ -36,15 +36,16 @@ internal sealed class StatusWindow : Window {
     private bool working;
     private bool loading;
     private bool probing;
-    private string? pendingCheck;
+    private ProbePanel? pendingCheck;
+    private ModelSettingsPanel? modelEditor;
     private ServiceStatus? previous;
     public bool AllowClose { get; set; }
 
     public StatusWindow(WindowIcon icon, ServiceClient service, Action check, Action quit) {
         this.service = service;
         profiles = new ProfilePanel(() => service.Status);
-        profiles.Applied += UpdateProfiles;
-        dashboard = new DashboardPanel(command => _ = ChangeAsync(command), ConfirmAccess);
+        profiles.ProfilesChanged += UpdateProfiles;
+        dashboard = new DashboardPanel(command => _ = ChangeAsync(command), ConfirmAccess, ShowSettings);
         Title = "Agent Model Integrator";
         Icon = icon;
         Width = 900;
@@ -267,10 +268,11 @@ internal sealed class StatusWindow : Window {
             return;
         }
         pendingCheck = null;
+        modelEditor = null;
         if (index != section) {
             profiles.Reset();
         }
-        if (index != section && !working) {
+        if (!working) {
             notice.Text = "";
         }
         section = index;
@@ -288,45 +290,55 @@ internal sealed class StatusWindow : Window {
         UpdateActions();
     }
 
-    private void ConfirmAccess(DashboardProvider provider, DashboardModel model) {
-        if (working || pendingCheck is not null || model.Token is not string token || !model.Available) {
+    private void ShowSettings(DashboardProvider provider, DashboardModel model) {
+        if (working || model.Token is null || model.Settings is null) {
             return;
         }
-        pendingCheck = token;
-        title.Text = "Проверка доступа";
-        detail.Text = "AMI отправит один короткий запрос. Провайдер может взять плату за запрос и ответ.";
         notice.Text = "";
-        var confirm = ActionButton("Отправить запрос", () => {
-            if (pendingCheck == token) {
-                Select(0);
-                _ = ChangeAsync("probe-" + token, $"{provider.Name} · {model.Name}");
-            }
-        });
-        confirm.Classes.Add("accent");
-        var back = ActionButton("Отмена", () => Select(0));
-        var buttons = new StackPanel {
-            Orientation = Orientation.Horizontal,
-            Spacing = 10,
-            Children = { confirm, back }
-        };
-        var preview = new StackPanel {
-            Spacing = 12,
-            Children = {
-                Label(provider.Name, 16, Ink, true),
-                Label(model.Name, 16, Ink, true),
-                Label($"ID модели · {model.Id}", 13, Muted),
-                Label($"Уровень усилия · {model.ProbeEffort}", 13, Muted),
-                Label($"Вопрос · «{DashboardModel.ProbeQuestion}»", 14),
-                Label("История чата и инструменты не передаются. Выбор модели в Codex сохранится.", 13, Muted),
-                buttons
-            }
-        };
-        Border card = Card(preview);
-        card.VerticalAlignment = VerticalAlignment.Top;
-        scroll.Content = card;
+        title.Text = "Настройки модели";
+        detail.Text = model.Settings.Custom ? "Для этой модели сохранены ваши настройки." : "Изменения вступят в силу после сохранения.";
+        modelEditor = new ModelSettingsPanel(provider, model, command => _ = ChangeAsync(command), () => Select(0));
+        scroll.Content = modelEditor;
         scroll.Offset = Vector.Zero;
         UpdateActions();
-        back.Focus();
+    }
+
+    private void ConfirmAccess(DashboardProvider provider, DashboardModel model) {
+        if (working || pendingCheck is not null || model.Token is null || !model.Available) {
+            return;
+        }
+        notice.Text = "";
+        ShowProbe(provider, model);
+        UpdateActions();
+    }
+
+    private void ShowProbe(DashboardProvider provider, DashboardModel model) {
+        title.Text = "Проверка доступа";
+        detail.Text = model.Probe is null
+            ? "AMI отправит один короткий запрос. Провайдер может взять плату за запрос и ответ."
+            : "Результат хранится до выхода из AMI. Повторный запрос может быть платным.";
+        pendingCheck = new ProbePanel(provider, model, token => _ = ChangeAsync("probe-" + token), () => Select(0));
+        scroll.Content = pendingCheck;
+        scroll.Offset = Vector.Zero;
+    }
+
+    private void RefreshProbe(DashboardSnapshot? snapshot) {
+        if (pendingCheck is null || probing) {
+            return;
+        }
+        foreach (DashboardProvider provider in snapshot?.Providers ?? []) {
+            foreach (DashboardModel row in provider.Models) {
+                if (pendingCheck.IsCurrent(provider, row)) {
+                    if (!pendingCheck.SameRow(row)) {
+                        ShowProbe(provider, row);
+                    }
+                    return;
+                }
+            }
+        }
+        Select(0);
+        notice.Foreground = Warning;
+        notice.Text = "Список изменился. Выберите модель заново.";
     }
 
     public void RefreshProfiles() {
@@ -336,21 +348,25 @@ internal sealed class StatusWindow : Window {
     }
 
     private void UpdateProfiles() {
-        profileState.Text = profiles.Describe();
+        profiles.Describe(profileState);
     }
 
     private void UpdateActions() {
         bool ready = service.Status.State == ServiceState.Ready;
-        reload.IsVisible = section == 0 && ready && !loading && !probing && pendingCheck is null;
+        reload.IsVisible = section == 0 && ready && !loading && !probing && pendingCheck is null && modelEditor is null;
         reload.IsEnabled = !working && service.Status.Configured == true;
         cancel.IsVisible = loading || probing;
         cancel.Content = probing ? "Отменить проверку" : "Отменить загрузку";
         dashboard.IsEnabled = ready && !working;
+        if (modelEditor is not null) {
+            modelEditor.IsEnabled = ready && !working;
+        }
+        pendingCheck?.SetBusy(working || !ready);
         refresh.IsEnabled = !working && service.Status.State is not (ServiceState.Stopping or ServiceState.StopTimeout);
         notice.IsVisible = !string.IsNullOrEmpty(notice.Text);
     }
 
-    private async Task ChangeAsync(string command, string? target = null) {
+    private async Task ChangeAsync(string command) {
         if (working || service.Status.State != ServiceState.Ready) {
             return;
         }
@@ -366,20 +382,25 @@ internal sealed class StatusWindow : Window {
         working = loading = probing = false;
         UpdateStatus(service.Status, service.HasSession);
         string? outcome = service.Status.Dashboard?.Outcome;
-        notice.Foreground = success && wasProbe && outcome == "ok" ? Accent : Warning;
+        if (command.StartsWith("model-", StringComparison.Ordinal) && modelEditor is not null) {
+            Select(0);
+            if (success && outcome == "ok") {
+                notice.Foreground = Accent;
+                notice.Text = "Настройки сохранены. Перезапустите Codex, чтобы он перечитал каталог.";
+                UpdateActions();
+                return;
+            }
+        }
+        notice.Foreground = Warning;
         notice.Text = outcome switch {
             "stale" => "Список изменился. Проверьте модель и повторите действие.",
             "cancelled" when wasProbe => "Проверка остановлена. Уже отправленный запрос мог быть учтён провайдером.",
             "cancelled" => "Обновление отменено.",
-            "probe_failed" => "Доступ не подтверждён. Проверьте состояние модели ниже.",
-            "ok" when wasProbe && success => $"Модель ответила · {target}. Время ответа обновлено.",
+            "probe_failed" => pendingCheck is null ? "Проверка не пройдена. Откройте результат у модели." : "",
             "failed" => "Изменение не сохранено. Проверьте доступ к настройкам и повторите действие.",
             _ when !success => "Нет подтверждения от службы. Проверьте состояние перед повтором.",
             _ => ""
         };
-        if (command.StartsWith("dashboard-", StringComparison.Ordinal)) {
-            scroll.Offset = Vector.Zero;
-        }
         UpdateActions();
     }
 
@@ -408,13 +429,8 @@ internal sealed class StatusWindow : Window {
         if (section == 1 && previous?.State != current.State) {
             UpdateProfiles();
         }
-        if (pendingCheck is not null && current.Dashboard?.Providers.Any(provider =>
-            provider.Models.Any(row => row.Available && row.Token == pendingCheck)) != true) {
-            Select(0);
-            notice.Foreground = Warning;
-            notice.Text = "Список изменился. Выберите модель заново.";
-        }
-        if (pendingCheck is null) {
+        RefreshProbe(current.Dashboard);
+        if (pendingCheck is null && modelEditor is null) {
             detail.Text = Description(current);
         }
         dashboard.ShowSnapshot(current.Dashboard);
@@ -431,7 +447,7 @@ internal sealed class StatusWindow : Window {
     private string Description(ServiceStatus current) {
         if (current.State == ServiceState.Ready) {
             return section switch {
-                1 => "Проверьте, записано ли подключение AMI для каждого клиента.",
+                1 => "Путь к файлу можно выделить мышью и скопировать.",
                 _ when current.Configured == false => "Пока нет подключений. Для работы нужен ключ выбранного провайдера.",
                 _ => "Модель выбирайте в чате. Галочка разрешает этой модели отправлять поисковые запросы сервису Exa до отзыва разрешения."
             };

@@ -200,6 +200,26 @@ def check_profiles(root):
     subprocess.run([shutil.which("dotnet"), runner, "panel"], cwd=panel, env=isolated, timeout=25, check=True)
 
 
+def check_vault(root, dll):
+    vault = root / "vault"
+    vault.mkdir(mode=0o700)
+    host = dll.parent / "Ami.Tests"
+    changed = dll.parent / "Ami.Changed"
+    shutil.copy2(host, changed)
+    for binary, label in ((host, "first"), (changed, "second")):
+        subprocess.run(["/usr/bin/codesign", "--force", "-s", "-", "-i", "local.ami.test." + label, binary],
+                       check=True)
+    with upstream() as model:
+        isolated = dict(HOME=str(vault), CFFIXED_USER_HOME=str(vault), TMPDIR=str(vault) + "/",
+                        PATH=os.defpath, DOTNET_CLI_HOME=str(vault), DOTNET_NOLOGO="1",
+                        DOTNET_ROOT=str(Path(shutil.which("dotnet")).resolve().parent),
+                        AMI_TEST_UPSTREAM=str(model.server_port))
+        subprocess.run([host, "vault-test"], cwd=vault, env=isolated, timeout=45, check=True)
+        require(model.calls == 2, "Проверка ответа до и после повторного запуска")
+        print("PASS  Два ответа 43 из службы с временной связкой")
+
+
+
 def main():
     if sys.platform != "darwin" or os.getuid() == 0:
         raise SystemExit("Нужен сеанс обычного пользователя macOS.")
@@ -207,15 +227,11 @@ def main():
         root = Path(folder).resolve()
         dll = root / "test/Ami.Tests.dll"
         subprocess.run(["dotnet", "publish", "tests/Ami.Tests.csproj", "-c", "Release", "--nologo",
-                        "-o", dll.parent], cwd=ROOT, check=True)
+                        "-p:UseAppHost=true", "-o", dll.parent], cwd=ROOT, check=True)
         check_profiles(root)
         check_window.check(root, dll, ROOT / "Desktop/bin/Release/net10.0/AMI.png")
-        vault = root / "vault"
-        vault.mkdir(mode=0o700)
-        isolated = dict(HOME=str(vault), CFFIXED_USER_HOME=str(vault), TMPDIR=str(vault) + "/",
-                        PATH=os.defpath, DOTNET_CLI_HOME=str(vault), DOTNET_NOLOGO="1")
-        subprocess.run([shutil.which("dotnet"), dll, "vault-test"], cwd=vault,
-                       env=isolated, timeout=40, check=True)
+        check_vault(root, dll)
+
         service.check(dll)
         subprocess.run([sys.executable, "-B", ROOT / "tests/check_connections.py", dll], cwd=ROOT,
                        timeout=100, check=True)

@@ -6,5 +6,9 @@ internal enum KeyOutcome : byte {
     Saved,
     Invalid,
     Failed,
-    Changed
+    Changed,
+    Restored,
+    AccessFailed,
+    TemporaryAccess,
+    AccessCancelled
 }

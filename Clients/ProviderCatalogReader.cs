@@ -76,10 +76,12 @@ internal static class ProviderCatalogReader {
         }
         IReadOnlyList<string>? efforts = ReadEfforts(item["efforts"]);
 
-        // неизвестные возможности оставляем видимыми, но не разрешаем по ним генерацию
+        // отсутствие сведений отличаем от явно несовместимого набора уровней
         string? reason = null;
         if (available == false) {
             reason = "access_denied";
+        } else if (efforts is null && item["efforts"] is JsonArray) {
+            reason = "unsupported_effort";
         } else if (efforts is null || tools is null) {
             reason = "capabilities_unknown";
         }
@@ -92,7 +94,8 @@ internal static class ProviderCatalogReader {
             CacheConvention.IncludedInInputAndTotal,
             tools ?? false,
             reason,
-            CapabilitiesOmitted: !item.ContainsKey("efforts") && !item.ContainsKey("supports_tools"));
+            CapabilitiesOmitted: !item.ContainsKey("efforts") && !item.ContainsKey("supports_tools"),
+            ToolsOmitted: !item.ContainsKey("supports_tools"));
     }
 
     private static IReadOnlyList<string>? ReadEfforts(JsonNode? node) {

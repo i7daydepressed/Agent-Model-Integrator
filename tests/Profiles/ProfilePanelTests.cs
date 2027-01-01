@@ -31,13 +31,24 @@ internal static class ProfilePanelTests {
         var panel = new ProfilePanel(() => new ServiceStatus(ServiceState.Ready));
         var clients = (StackPanel)panel.Children[1];
         var info = (TextBlock)panel.Children[2];
-        var confirmation = (StackPanel)panel.Children[3];
+        var fields = (StackPanel)panel.Children[3];
+        var confirmation = (StackPanel)panel.Children[4];
         Button cli = clients.Children.OfType<Button>().Single(button => (string?)button.Content == "Codex CLI");
         var apply = (Button)confirmation.Children[0];
         var cancel = (Button)confirmation.Children[1];
         Click(cli);
         Check(confirmation.IsVisible && info.Text!.Contains("ami.config.toml") && !info.Text.Contains(original.Prefix));
+        var path = fields.Children.OfType<SelectableTextBlock>().Single();
+        Check(path.Text == profile);
+        path.SelectAll();
+        Check(path.SelectedText == profile);
+        string preview = string.Join(" ", fields.Children.OfType<Grid>().SelectMany(row =>
+            row.Children.OfType<TextBlock>().Select(cell => cell.Text)));
+        Check(preview.Contains("model_providers.ami.model_catalog_url") &&
+            preview.Contains("model_reasoning_effort") && preview.Contains("127.0.0.1:4080") &&
+            !preview.Contains("ami-loopback") && !preview.Contains(original.Prefix));
         Click(cancel);
+        Check(fields.Children.Count == 0);
         Check(!confirmation.IsVisible && !Directory.Exists(codex));
         Click(cli);
         panel.Update(false);
@@ -54,6 +65,24 @@ internal static class ProfilePanelTests {
         Check(!File.Exists(Path.Combine(codex, "config.toml")));
         Click(cli);
         Check(!confirmation.IsVisible && info.Text!.Contains("уже записано") && !info.Text.Contains(current.Prefix));
+        string unmanaged = $"model_provider = \"gigachat-4-708b\"\n[model_providers.gigachat-4-708b]\n" +
+            $"base_url = \"{current.BaseUrl}\"\nexperimental_bearer_token = \"private-fixture\"\n";
+        File.WriteAllText(profile, unmanaged);
+        Click(cli);
+        var summary = new StackPanel();
+        panel.Describe(summary);
+        string labels = string.Join(" ", summary.Children.OfType<TextBlock>().Select(cell => cell.Text));
+        Check(summary.Children.OfType<SelectableTextBlock>().Any(cell => cell.Text == profile));
+        Check(!confirmation.IsVisible && labels.Contains("gigachat-4-708b") && labels.Contains("127.0.0.1:4080") &&
+            labels.Contains("нет управляемого раздела") && !labels.Contains(current.Prefix) &&
+            !labels.Contains("private-fixture") && File.ReadAllText(profile) == unmanaged);
+        string common = Path.Combine(codex, "config.toml");
+        File.WriteAllText(common, "model_catalog_json = \"private-fixture\"\n");
+        File.SetUnixFileMode(common, UnixFileMode.UserWrite | UnixFileMode.UserRead);
+        Click(cli);
+        panel.Describe(summary);
+        Check(!confirmation.IsVisible && info.Text!.Contains("model_catalog_json") && !info.Text.Contains("private-fixture") &&
+            summary.Children.OfType<SelectableTextBlock>().Last().Text == common);
         Console.WriteLine("PASS  Кнопки Avalonia, отмена, потеря службы, смена адреса и повторное подключение CLI");
     }
 

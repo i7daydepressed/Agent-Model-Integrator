@@ -31,18 +31,31 @@ internal static class CatalogFixture {
         settings.Validate();
         ManagedConnection? connection = null;
         int attempts = 0;
+        var vault = new MemoryVault();
+        bool testAccess = Environment.GetEnvironmentVariable("AMI_TEST_KEY_ERROR") == "1";
         return ManagedService.RunAsync(directory, settings, null, Connect, HandleAsync, loadCatalog: true,
-            confirmOwner: ConfirmTestOwner);
+            confirmOwner: ConfirmTestOwner, restore: testAccess ? RestoreTestKey : null);
+
+        Task<KeyProblem> RestoreTestKey(string provider, CancellationToken stop) {
+            stop.ThrowIfCancellationRequested();
+            if (provider != vault.DeniedProvider) {
+                return Task.FromResult(new KeyProblem(KeyStage.Access));
+            }
+            vault.DeniedProvider = null;
+            return Task.FromResult(default(KeyProblem));
+        }
 
         async Task<bool> ConfirmTestOwner(CancellationToken cancellation) {
             // эта замена доступна только в тестовой сборке с MemoryVault
             int number = ++attempts;
             await Task.Delay(number == 2 ? 300 : 30, cancellation);
+            if (testAccess && number == 3) {
+                vault.DeniedProvider = "cloudru";
+            }
             return number switch { 1 or 4 => false, _ => true };
         }
 
         ManagedConnection Connect() {
-            var vault = new MemoryVault();
             var existing = new ConnectionSettingsStore(directory).Load();
             var cloudClient = new ChatCompletionsProvider("cloudru", "Cloud.ru", new Uri($"http://127.0.0.1:{cloud}/v1/"), 1, 1);
             var sberClient = new ChatCompletionsProvider("sber", "Sber AI Studio", new Uri($"http://127.0.0.1:{sber}/v1/"), 1, 1);
@@ -73,7 +86,7 @@ internal static class CatalogFixture {
                     connection.Registry.ReplaceKey(client.Id, "fixture-" + client.Id);
                 }
             }
-            if (Environment.GetEnvironmentVariable("AMI_TEST_KEY_ERROR") == "1") {
+            if (testAccess) {
                 vault.NextWriteError = new(KeyStage.Update, -34018);
             }
             return connection;

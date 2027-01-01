@@ -13,7 +13,7 @@ internal sealed class CodexModelCatalogAdapter {
     private const string Sber = "sber";
     private const string AliasPrefix = "ami-";
     private const int CloudContext = 1000000;
-    private const int ContextPercent = 95;
+    private const int ContextPercent = ModelSettings.ContextPercent;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly string[] EffortOrder = ["none", "minimal", "low", "medium", "high", "xhigh"];
     private readonly Dictionary<string, string> cloudAliases = new(StringComparer.Ordinal);
@@ -79,7 +79,7 @@ internal sealed class CodexModelCatalogAdapter {
         ProviderModel model = entry.Model;
         string provider = ProviderLabel(entry);
         string label = SafeLabel(model.DisplayName, SafeLabel(model.Id, "Модель"));
-        string displayName = provider + " · " + label;
+        string displayName = provider + " · " + label + (model.TextOnly ? " · только текст" : "");
         string[] efforts = NormalizeEfforts(model.Efforts);
         var levels = efforts.Select(effort => new { effort, description = EffortLabel(effort) }).ToArray();
 
@@ -90,13 +90,12 @@ internal sealed class CodexModelCatalogAdapter {
             throw new InvalidDataException();
         }
 
-        int? compact = null;
-        if (legacyCloud && compactAt is > 0 && context is int window &&
-            compactAt.Value <= (long)window * ContextPercent / 100) {
-            compact = compactAt;
-        }
+        int? compact = Threshold(entry, compactAt);
 
         string instructions = "You are a coding assistant in Codex. Work only on the requested project.";
+        if (model.TextOnly) {
+            instructions += " This model can only reply in text. It cannot run tools or access files.";
+        }
         if (model.SupportsTools) {
             instructions += " Use tools only on the requested project. For a tool that is not loaded, use tool_search with a short query first.";
         }
@@ -122,6 +121,14 @@ internal sealed class CodexModelCatalogAdapter {
             experimental_supported_tools = Array.Empty<string>(),
             truncation_policy = new { mode = "tokens", limit = 10000 }
         };
+    }
+
+    internal int? Threshold(CatalogModel entry, int? compactAt) {
+        ProviderModel model = entry.Model;
+        bool legacyCloud = entry.Identity.ProviderId == Cloud && cloudAliases.ContainsKey(entry.Identity.ModelId);
+        int? value = legacyCloud && !model.CustomSettings ? compactAt : model.CompactAt;
+        int? context = model.ContextWindow ?? (legacyCloud ? CloudContext : null);
+        return value is > 0 && value <= (long?)context * ContextPercent / 100 ? value : null;
     }
 
     private static string[] NormalizeEfforts(IReadOnlyList<string> efforts) {

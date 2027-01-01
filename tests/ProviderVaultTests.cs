@@ -2,7 +2,11 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using Ami.Clients;
 using Ami.Configuration;
+using Ami.Services;
+using Microsoft.AspNetCore.Http;
+using System.Text.Json.Nodes;
 using Ami.Dto;
 using Ami.Exceptions;
 
@@ -79,6 +83,14 @@ internal static class ProviderVaultTests {
         Require(vault.Read("cloudru") == changed && vault.Read("sber") == sber);
 
         CheckInNewProcess(path, password, changed, sber);
+        if (Environment.GetEnvironmentVariable("AMI_TEST_UPSTREAM") is not null) {
+            // та же связка, новый процесс службы, ключ повторно не вводится
+            CheckAnswerAsync(vault, setup: true).GetAwaiter().GetResult();
+            changed = vault.Read("cloudru")!;
+            CheckInNewProcess(path, password, changed, sber, "chat");
+            CheckInNewProcess(path, password, changed, sber, "changed");
+            Require(vault.Read("cloudru") == changed && vault.Read("sber") == sber);
+        }
 
         // заблокированную связку нельзя принять за пустую
         // https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/OSX/libsecurity_keychain/lib/SecKeychain.cpp#L196-L227
@@ -97,8 +109,36 @@ internal static class ProviderVaultTests {
         Require(vault.Read("sber") is null);
     }
 
+    private static async Task CheckAnswerAsync(IProviderVault vault, bool setup) {
+        int port = GatewaySettings.NumberFromEnvironment("AMI_TEST_UPSTREAM", 0, 1024, 65535);
+        Require(port != 0);
+        GatewaySettings settings = GatewaySettings.Load();
+        RouteSettings first = settings.Routes[0];
+        var endpoint = new Uri($"http://127.0.0.1:{port}/v1/");
+        var transport = new ChatCompletionsProvider("cloudru", "Cloud.ru", endpoint, 1, 1);
+        var model = new ProviderModel(first.ProviderModel, first.DisplayName, ["none"], 1000000, first.CacheConvention, true);
+        var provider = new FixtureProvider(transport, (_, _) => Task.FromResult<IReadOnlyList<ProviderModel>>([model]));
+        using var connection = new ManagedConnection(Environment.CurrentDirectory, vault, settings, [provider]);
+        if (setup) {
+            connection.Registry.ReplaceKey("cloudru", "fixture-service");
+        }
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        await connection.Catalog.RefreshAllAsync(timeout.Token);
+        using var service = new ResponseService(settings, connection);
+        var request = new JsonObject { ["model"] = first.Alias, ["input"] = "17+26", ["stream"] = false };
+        var context = new DefaultHttpContext();
+        using var body = new MemoryStream();
+        context.Response.Body = body;
+        var error = await service.RespondAsync(request, context.Response, timeout.Token, default);
+        Require(error is null);
+        body.Position = 0;
+        JsonNode? reply = JsonNode.Parse(body);
+        Require((string?)reply?["output"]?[0]?["content"]?[0]?["text"] == "43");
+        Require((int?)reply?["usage"]?["total_tokens"] == 7);
+    }
+
     // отдельный экземпляр той же сборки открывает временную связку с нуля
-    private static void CheckInNewProcess(string path, byte[] password, string cloud, string sber) {
+    private static void CheckInNewProcess(string path, byte[] password, string cloud, string sber, string mode = "same") {
         var start = new ProcessStartInfo(Environment.ProcessPath!) {
             UseShellExecute = false,
             RedirectStandardInput = true
@@ -106,6 +146,10 @@ internal static class ProviderVaultTests {
         if (Path.GetFileNameWithoutExtension(start.FileName) == "dotnet") {
             start.ArgumentList.Add(typeof(ProviderVaultTests).Assembly.Location);
         }
+        if (mode == "changed") {
+            start.FileName = Path.Combine(Path.GetDirectoryName(start.FileName)!, "Ami.Changed");
+        }
+        start.Environment["AMI_TEST_MODE"] = mode;
         start.ArgumentList.Add("vault-test");
         start.Environment["AMI_TEST_REOPEN"] = "1";
         using Process child = Process.Start(start)!;
@@ -137,9 +181,29 @@ internal static class ProviderVaultTests {
             try {
                 Require(SecKeychainUnlock(keychain, (uint)password.Length, password, 1) == 0);
                 using var vault = new MacProviderVault(keychain);
+                string? mode = Environment.GetEnvironmentVariable("AMI_TEST_MODE");
                 foreach (string provider in new[] { "cloudru", "sber" }) {
+                    if (mode == "changed") {
+                        Require(input.ReadBytes(32).Length == 32);
+                        try {
+                            _ = vault.Read(provider);
+                        } catch (KeyStorageException error) when (error.Problem.Stage == KeyStage.Read &&
+                            error.Problem.Status is -25293 or -25308) {
+                            Console.WriteLine($"PASS  Другая подпись · {provider} · macOS {error.Problem.Status}");
+                            continue;
+                        }
+                        throw new InvalidOperationException("Новая подпись не вызвала ожидаемый отказ");
+                    }
                     string value = vault.Read(provider) ?? throw new InvalidDataException();
                     Require(SHA256.HashData(Encoding.ASCII.GetBytes(value)).SequenceEqual(input.ReadBytes(32)));
+                }
+                if (mode == "chat") {
+                    CheckAnswerAsync(vault, setup: false).GetAwaiter().GetResult();
+                    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    Require(MacKeyAccess.RequestAsync("cloudru", limit.Token).GetAwaiter().GetResult() == default);
+                    Require(MacKeyAccess.RequestAsync("sber", limit.Token).GetAwaiter().GetResult() ==
+                        new KeyProblem(KeyStage.Read, -25293));
+                    Console.WriteLine("PASS  Чтение после запуска и канал одноразового процесса");
                 }
             } finally {
                 KeychainQuery.CFRelease(keychain);

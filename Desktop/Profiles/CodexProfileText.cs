@@ -23,7 +23,11 @@ internal static class CodexProfileText {
         string text = Decode(target);
         TomlTable current = Parse(text);
         if (kind == CodexProfileKind.Cli) {
-            ValidateCommon(Decode(common));
+            try {
+                ValidateCommon(Decode(common));
+            } catch (CodexProfileFailure failure) {
+                throw new CodexProfileFailure(failure.Code, failure.Reason, common: true);
+            }
         }
         RejectReservedSettings(current);
 
@@ -32,8 +36,12 @@ internal static class CodexProfileText {
         string updated;
         bool initial = target is null || (kind == CodexProfileKind.Desktop && text.Trim().Length == 0);
         if (provider is null) {
-            if (HasMarkers(text) || (kind == CodexProfileKind.Cli && target is not null)) {
-                throw new CodexProfileFailure("conflict");
+            if (HasMarkers(text)) {
+                throw new CodexProfileFailure("conflict", "Есть отметки AMI, но нет раздела [model_providers.ami].");
+            }
+            if (kind == CodexProfileKind.Cli && target is not null) {
+                throw new CodexProfileFailure("conflict",
+                    "Файл CLI уже существует. В нём нет управляемого раздела [model_providers.ami]. AMI не заменяет чужой профиль.");
             }
 
             string addition = ManagedBlock(kind, address, newline);
@@ -51,7 +59,9 @@ internal static class CodexProfileText {
         string oldAddress = OwnedAddress(kind, provider);
         string oldBlock = FindOwnedBlock(text, kind, oldAddress);
         if (kind == CodexProfileKind.Cli && !HasDefaults(current)) {
-            throw new CodexProfileFailure("conflict");
+            string field = !HasString(current, "model_provider", Provider) ? "model_provider" :
+                !HasString(current, "model", "giga4-708b") ? "model" : "model_reasoning_effort";
+            throw new CodexProfileFailure("conflict", $"В профиле CLI изменено или отсутствует поле {field}.");
         }
 
         if (oldAddress == address) {
@@ -62,6 +72,80 @@ internal static class CodexProfileText {
         updated = text.Replace(oldBlock, ManagedBlock(kind, address, blockNewline), StringComparison.Ordinal);
         VerifyCandidate(kind, address, current, updated, false);
         return new("update_required", StrictUtf8.GetBytes(updated), ["update_provider"]);
+    }
+
+    // показываем только известные названия и проверенный локальный порт
+    public static string DescribeConnection(CodexProfileFile? file) {
+        if (file is null) {
+            return "Файл ещё не создан.";
+        }
+        TomlTable table = Parse(Decode(file));
+        string selected = table.TryGetValue("model_provider", out object? value) ? value switch {
+            "openai" => "OpenAI",
+            "ami" => "AMI",
+            "gigachat-4-708b" => "gigachat-4-708b",
+            _ => "другой провайдер"
+        } : "не задано";
+        string connection = "подключение AMI отсутствует";
+        if (table.TryGetValue("model_providers", out object? entries) && entries is TomlTable providers) {
+            if (providers.TryGetValue(Provider, out object? ami)) {
+                connection = "раздел AMI найден" + Endpoint(ami);
+            } else if (providers.TryGetValue("gigachat-4-708b", out object? old)) {
+                connection = "найдено прежнее подключение gigachat-4-708b" + Endpoint(old);
+            }
+        }
+        return $"В файле выбрано · {selected}. {char.ToUpperInvariant(connection[0])}{connection[1..]}.";
+
+        static string Endpoint(object? entry) {
+            if (entry is TomlTable fields && fields.TryGetValue("base_url", out object? field) &&
+                field is string url && ValidAddress(url)) {
+                return $" · 127.0.0.1:{LocalUrl.Match(url).Groups["port"].Value}";
+            }
+            return "";
+        }
+    }
+
+    // состав изменений берем из тех же байтов, которые проверил адаптер
+    public static CodexFieldChange[] PreviewFields(CodexProfileFile? target, CodexProfileEdit edit) {
+        if (edit.Content is null) {
+            return [];
+        }
+        TomlTable previous = Parse(Decode(target));
+        TomlTable next = Parse(StrictUtf8.GetString(edit.Content));
+        var changes = new List<CodexFieldChange>();
+        if (edit.Changes.Contains("initial_selection")) {
+            foreach (string name in new[] { "model_provider", "model", "model_reasoning_effort" }) {
+                changes.Add(new(name, "Не задано", (string)next[name]));
+            }
+        }
+        TomlTable? before = GetProvider(previous);
+        TomlTable after = GetProvider(next)!;
+        foreach ((string field, object value) in after) {
+            object? old = null;
+            before?.TryGetValue(field, out old);
+            if (Equals(old, value)) {
+                continue;
+            }
+            string from = Display(field, old);
+            string to = Display(field, value);
+            if (from == to && field is "base_url" or "model_catalog_url") {
+                to += " (новый путь)";
+            }
+            changes.Add(new("model_providers.ami." + field, from, to));
+        }
+        return changes.ToArray();
+
+        static string Display(string field, object? value) {
+            if (value is not string text) {
+                return "Не задано";
+            }
+            if (field is "base_url" or "model_catalog_url") {
+                string suffix = field == "model_catalog_url" ? "/models" : "";
+                string url = text[..(text.Length - suffix.Length)];
+                return ValidAddress(url) ? $"127.0.0.1:{LocalUrl.Match(url).Groups["port"].Value}/…/v1{suffix}" : "Скрыто";
+            }
+            return field is "wire_api" or "name" ? text : "Скрыто";
+        }
     }
 
     private static string Decode(CodexProfileFile? file) {
@@ -88,12 +172,12 @@ internal static class CodexProfileText {
 
     private static void RejectReservedSettings(TomlTable current) {
         if (current.ContainsKey("model_catalog_json")) {
-            throw new CodexProfileFailure("conflict");
+            throw new CodexProfileFailure("conflict", "Поле model_catalog_json задаёт другой каталог моделей.");
         }
 
         if (current.TryGetValue("profiles", out object? profiles) &&
             (profiles is not TomlTable table || table.ContainsKey(Provider))) {
-            throw new CodexProfileFailure("conflict");
+            throw new CodexProfileFailure("conflict", "Раздел profiles уже содержит профиль ami или имеет неверный формат.");
         }
     }
 
@@ -102,13 +186,13 @@ internal static class CodexProfileText {
         TomlTable common = Parse(text);
         RejectReservedSettings(common);
         if (common.TryGetValue("profile", out object? selected) && selected is string name && name == Provider) {
-            throw new CodexProfileFailure("conflict");
+            throw new CodexProfileFailure("conflict", "В общем файле поле profile уже выбирает ami.");
         }
 
         TomlTable? provider = GetProvider(common);
         if (provider is null) {
             if (HasMarkers(text)) {
-                throw new CodexProfileFailure("conflict");
+                throw new CodexProfileFailure("conflict", "Отметки AMI не соответствуют разделу [model_providers.ami].");
             }
             return;
         }
@@ -123,14 +207,14 @@ internal static class CodexProfileText {
         }
 
         if (providers is not TomlTable table) {
-            throw new CodexProfileFailure("conflict");
+            throw new CodexProfileFailure("conflict", "Раздел model_providers должен быть таблицей.");
         }
 
         if (!table.TryGetValue(Provider, out object? selected)) {
             return null;
         }
 
-        return selected as TomlTable ?? throw new CodexProfileFailure("conflict");
+        return selected as TomlTable ?? throw new CodexProfileFailure("conflict", "Раздел [model_providers.ami] должен быть таблицей.");
     }
 
     private static bool HasMarkers(string text) =>
@@ -138,12 +222,17 @@ internal static class CodexProfileText {
 
     private static string OwnedAddress(CodexProfileKind kind, TomlTable provider) {
         if (!provider.TryGetValue("base_url", out object? value) || value is not string baseUrl || !ValidAddress(baseUrl)) {
-            throw new CodexProfileFailure("conflict");
+            throw new CodexProfileFailure("conflict", "Поле model_providers.ami.base_url отсутствует или содержит адрес вне формата AMI.");
         }
 
         TomlTable expected = GetProvider(Parse(ManagedBlock(kind, baseUrl, "\n")))!;
         if (!SameValue(expected, provider)) {
-            throw new CodexProfileFailure("conflict");
+            foreach ((string field, object expectedValue) in expected) {
+                if (!provider.TryGetValue(field, out object? actual) || !Equals(expectedValue, actual)) {
+                    throw new CodexProfileFailure("conflict", $"Поле model_providers.ami.{field} отсутствует или отличается от настроек AMI.");
+                }
+            }
+            throw new CodexProfileFailure("conflict", "В разделе [model_providers.ami] есть дополнительные поля. AMI сохранит их без изменений.");
         }
 
         return baseUrl;
@@ -160,20 +249,20 @@ internal static class CodexProfileText {
                 TomlTable full = Parse(text);
                 TomlTable without = Parse(text.Remove(start, block.Length));
                 if (GetProvider(without) is not null) {
-                    throw new CodexProfileFailure("conflict");
+                    throw new CodexProfileFailure("conflict", "Раздел [model_providers.ami] задан и за пределами блока AMI.");
                 }
 
                 RemoveProvider(full);
                 RemoveProvider(without);
                 if (!SameValue(full, without)) {
-                    throw new CodexProfileFailure("conflict");
+                    throw new CodexProfileFailure("conflict", "В блоке [model_providers.ami] найдены посторонние настройки.");
                 }
 
                 return block;
             }
         }
 
-        throw new CodexProfileFailure("conflict");
+        throw new CodexProfileFailure("conflict", "У раздела [model_providers.ami] отсутствуют или изменены границы блока AMI.");
     }
 
     private static bool ValidAddress(string address) {

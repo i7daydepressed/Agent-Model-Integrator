@@ -71,10 +71,15 @@ internal sealed class ChatRequestMapper(
         bool streaming = input["stream"]?.GetValue<bool>() ?? false;
         bool allowParallelCalls = input["parallel_tool_calls"]?.GetValue<bool>() ?? true;
         ValidateClientOptions(input);
-        if (!options.SupportsTools && input["tools"] is JsonArray { Count: > 0 }) {
+        // Codex автоматически предлагает функции даже в обычной текстовой беседе
+        if (options.TextOnly) {
+            if (input["tools"] is not (null or JsonArray) || input["tool_choice"] is JsonObject ||
+                input["tool_choice"]?.GetValue<string>() is not (null or "auto" or "none")) {
+                throw new RequestValidationException("unsupported_capability");
+            }
+        } else if (!options.SupportsTools && input["tools"] is JsonArray { Count: > 0 }) {
             throw new RequestValidationException("unsupported_capability");
-        }
-        if (input["tools"] is JsonNode tools) {
+        } else if (input["tools"] is JsonNode tools) {
             AddTools(tools.AsArray(), offeredByClient: true);
         }
         if (input["instructions"] is JsonNode instructions) {
@@ -93,7 +98,7 @@ internal sealed class ChatRequestMapper(
         }
 
         // история может восстановить функции даже при пустом списке tools
-        if (!options.SupportsTools && (historicalNames.Count != 0 || definitions.Count != 0)) {
+        if ((!options.SupportsTools || options.TextOnly) && (historicalNames.Count != 0 || definitions.Count != 0)) {
             throw new RequestValidationException("unsupported_capability");
         }
 
@@ -120,7 +125,7 @@ internal sealed class ChatRequestMapper(
             chat["max_tokens"] = maxTokens;
         }
 
-        (string choice, string? selectedTool) = ReadToolChoice(input["tool_choice"]);
+        (string choice, string? selectedTool) = options.TextOnly ? ("none", null) : ReadToolChoice(input["tool_choice"]);
         if (awaitingUserAfterQuote) {
             if (choice == "required") {
                 throw InvalidRequest();

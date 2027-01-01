@@ -8,5 +8,7 @@ internal enum KeyAction : byte {
     ReplaceCloud,
     ReplaceSber,
     RemoveCloud,
-    RemoveSber
+    RemoveSber,
+    RestoreCloud,
+    RestoreSber
 }

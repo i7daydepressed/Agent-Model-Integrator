@@ -27,7 +27,7 @@ internal sealed class KeyWindow : Window {
         Title = "Ключи · AMI";
         Background = DashboardStyle.Canvas;
         Width = 564;
-        Height = 366;
+        Height = 460;
         MinWidth = 484;
         MinHeight = 360;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -73,9 +73,9 @@ internal sealed class KeyWindow : Window {
         var close = ActionButton("Заблокировать", LockWindow);
         content.Children.Add(Pair(Label("Ключи", 24, Ink, true), close));
         content.Children.Add(Provider("Cloud.ru", snapshot.Cloud, snapshot.CloudProblem, KeyAction.AddCloud,
-            KeyAction.ReplaceCloud, KeyAction.RemoveCloud));
+            KeyAction.ReplaceCloud, KeyAction.RemoveCloud, KeyAction.RestoreCloud));
         content.Children.Add(Provider("Sber AI Studio", snapshot.Sber, snapshot.SberProblem, KeyAction.AddSber,
-            KeyAction.ReplaceSber, KeyAction.RemoveSber));
+            KeyAction.ReplaceSber, KeyAction.RemoveSber, KeyAction.RestoreSber));
         if (message.Length > 0) {
             content.Children.Add(Label(message, 14, warning ? Warning : Accent, true));
         }
@@ -89,7 +89,8 @@ internal sealed class KeyWindow : Window {
         KeyProblem problem,
         KeyAction add,
         KeyAction replace,
-        KeyAction remove) {
+        KeyAction remove,
+        KeyAction restore) {
         string state = slot switch {
             KeySlot.Stored => "Ключ задан",
             KeySlot.Empty => "Нет ключа",
@@ -104,6 +105,8 @@ internal sealed class KeyWindow : Window {
             buttons.Children.Add(ActionButton("Удалить", () => Edit(name, remove)));
         } else if (slot == KeySlot.Empty) {
             buttons.Children.Add(ActionButton("Добавить", () => Edit(name, add)));
+        } else if (problem.Stage == KeyStage.Approval) {
+            buttons.Children.Add(ActionButton("Восстановить доступ", () => ConfirmAccess(name, restore)));
         } else if (problem.Stage == KeyStage.None) {
             data.Children.Add(Label("Проверьте права службы и состояние связки. Запись отключена.", 13, Muted));
         }
@@ -117,6 +120,7 @@ internal sealed class KeyWindow : Window {
 
     internal static string Explain(KeyProblem problem) {
         string message = problem.Stage switch {
+            KeyStage.Approval => "Служба не может прочитать сохранённый ключ.",
             KeyStage.Read => "Не удалось прочитать ключ.",
             KeyStage.Add => "Не удалось добавить ключ.",
             KeyStage.Update => "Не удалось заменить ключ.",
@@ -146,6 +150,59 @@ internal sealed class KeyWindow : Window {
             LockWindow();
         }
         return !ended && !saving;
+    }
+
+    private void ConfirmAccess(string name, KeyAction action) {
+        if (!CanEdit()) {
+            return;
+        }
+        Reset();
+        content.Children.Add(Label("Восстановить доступ к ключу?", 22, Ink, true));
+        content.Children.Add(Label(name, 17, Ink, true));
+        content.Children.Add(Label("Служба ami запросит у macOS доступ к этой записи. " +
+            "Пароль вводите только в системном окне. Разовое разрешение может не сохраниться для следующих запросов.", 14, Ink));
+        content.Children.Add(Label("Осторожно, мошенники", 16, Warning, true));
+        content.Children.Add(Label("Если вас просят подтвердить доступ по телефону или в переписке, нажмите «Отмена». " +
+            "Продолжайте, только если вы сами установили AMI и доверяете источнику. " +
+            "Никому не сообщайте пароль Mac или API-ключ.", 14, Ink));
+        var cancel = ActionButton("Отмена", () => ShowProviders());
+        var confirm = ActionButton("Запросить доступ в macOS", () => _ = RestoreAsync(action));
+        content.Children.Add(new StackPanel {
+            Orientation = Orientation.Horizontal,
+            Spacing = 9,
+            Children = { cancel, confirm }
+        });
+        cancel.Focus();
+    }
+
+    private async Task RestoreAsync(KeyAction action) {
+        if (!CanEdit()) {
+            return;
+        }
+        saving = true;
+        Reset();
+        content.Children.Add(Label("Ждём решения macOS…", 16, Ink));
+        content.Children.Add(ActionButton("Отмена", LockWindow));
+        KeyReceipt result = await client.RequestAsync(action);
+        saving = false;
+        if (ended) {
+            return;
+        }
+        if (!active() || result.Outcome == KeyOutcome.Denied) {
+            LockWindow();
+            return;
+        }
+        snapshot = result;
+        string name = action == KeyAction.RestoreCloud ? "Cloud.ru" : "Sber AI Studio";
+        string message = result.Outcome switch {
+            KeyOutcome.Restored => "Служба снова читает ключ. Обновите каталог в «Подключениях».",
+            KeyOutcome.AccessCancelled => "Системный запрос отменён. Код macOS -128.",
+            KeyOutcome.TemporaryAccess => "Разовое чтение удалось, но у службы по-прежнему нет доступа к ключу.",
+            KeyOutcome.Changed => "Состояние подключения изменилось. Проверьте его ещё раз.",
+            _ => "Восстановление не подтверждено. AMI не меняла запись в связке."
+        };
+        ShowProviders($"{name} · {message}", result.Outcome != KeyOutcome.Restored);
+        changed();
     }
 
     private void Edit(string name, KeyAction action) {

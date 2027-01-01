@@ -18,10 +18,14 @@ internal static class UnitTests {
     private static int passed;
 
     public static async Task<int> Main(string[] args) {
+        if (args is ["service", "key-access"]) {
+            // изолированный apphost проверяет тот же канал, без системного диалога
+            return MacKeyAccess.RunChild(id => id == "sber" ? new(KeyStage.Read, -25293) : default);
+        }
         if (args is ["vault-test"]) {
             ProviderVaultTests.RunIsolated();
             Console.WriteLine(Environment.GetEnvironmentVariable("AMI_TEST_REOPEN") == "1"
-                ? "PASS: новый процесс прочитал обе записи"
+                ? "PASS: проверка нового процесса"
                 : "PASS: изолированная связка ключей");
             return 0;
         }

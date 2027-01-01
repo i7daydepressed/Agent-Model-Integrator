@@ -158,6 +158,16 @@ internal static class CodexProfileTests {
         string first = File.ReadAllText(file);
         var next = Adapter(home, Second);
         Code(next.Status(CodexProfileKind.Desktop), "update_required");
+        CodexProfileResult changes = next.Preview(CodexProfileKind.Desktop);
+        Require(!changes.CreatesFile && changes.Fields.Length == 2 && changes.Fields.All(field =>
+            field.Name is "model_providers.ami.base_url" or "model_providers.ami.model_catalog_url" &&
+            field.Before.Contains("4078") && field.After.Contains("4079") &&
+            !field.Before.Contains(First.Prefix) && !field.After.Contains(Second.Prefix)), "masked address changes");
+        var moved = new LocalAddress(4078, "ami-" + new string('c', 48));
+        CodexProfileResult plan = Adapter(home, moved).Preview(CodexProfileKind.Desktop);
+        Require(plan.Fields.Length == 2 && plan.Fields.All(field =>
+            field.Before != field.After && field.After.Contains("новый путь") &&
+            !field.Before.Contains(First.Prefix) && !field.After.Contains(moved.Prefix)), "same port, different private path");
         string token = Preview(next, CodexProfileKind.Desktop, "update_provider");
         Require(File.ReadAllText(file) == first, "update preview unchanged");
         Code(next.Apply(CodexProfileKind.Desktop, token), "applied");

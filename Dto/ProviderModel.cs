@@ -8,4 +8,10 @@ internal sealed record ProviderModel(
     CacheConvention CacheConvention,
     bool SupportsTools,
     string? UnavailableReason = null,
-    bool CapabilitiesOmitted = false);
+    bool CapabilitiesOmitted = false,
+    int? CompactAt = null,
+    bool TextOnly = false,
+    bool CustomSettings = false,
+    bool ToolsOmitted = false) {
+    public bool MayEnableTools => SupportsTools || CapabilitiesOmitted || ToolsOmitted;
+}

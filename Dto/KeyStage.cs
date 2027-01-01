@@ -10,5 +10,6 @@ internal enum KeyStage : byte {
     Settings,
     Recovery,
     Conflict,
-    Locked
+    Locked,
+    Approval
 }

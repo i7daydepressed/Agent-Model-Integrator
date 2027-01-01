@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Net;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.RateLimiting;
 using Ami.Api;
@@ -61,27 +63,60 @@ internal sealed class ResponseService : IDisposable {
     }
 
     // проверка идет через те же очереди и разбор ответа, без чата и поискового канала
-    internal async Task<bool> CheckAccessAsync(SelectedRoute route, CancellationToken cancellation) {
+    internal async Task<DashboardProbe> CheckAccessAsync(SelectedRoute route, CancellationToken cancellation) {
+        long started = Stopwatch.GetTimestamp();
+        DashboardProbe Result(string? error, string? answer = null, long? input = null, long? output = null, int? retry = null) {
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            return new DashboardProbe(route.Selection.Effort, now, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                answer, input, output, error, retry is int seconds ? now.AddSeconds(seconds) : null);
+        }
+
         if (connection is null) {
-            return false;
+            return Result("provider_not_configured");
         }
         var question = new JsonObject {
             ["model"] = route.Model.Id,
             ["input"] = DashboardModel.ProbeQuestion,
             ["max_output_tokens"] = 64
         };
+        using var buffer = new MemoryStream();
         var sink = new DefaultHttpContext();
-        sink.Response.Body = Stream.Null;
+        sink.Response.Body = buffer;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
         try {
             var result = await RespondSelectedAsync(connection, route, question, sink.Response,
                 route.Model.Id, null, deadline.Token, cancellation);
-            return result.Completed && result.Error is null;
-        } catch (Exception error) when (error is OperationCanceledException or IOException or HttpRequestException or
-            InvalidDataException or ProviderReplyException or RequestValidationException) {
             cancellation.ThrowIfCancellationRequested();
-            return false;
+            if (result.Error is GatewayError failure) {
+                return Result(failure.Code, retry: failure.RetryAfterSeconds);
+            }
+            if (!result.Completed) {
+                return Result("incomplete");
+            }
+
+            // берем только текст и счетчики из нормализованного ответа AMI
+            buffer.Position = 0;
+            using JsonDocument reply = JsonDocument.Parse(buffer);
+            JsonElement root = reply.RootElement;
+            JsonElement message = root.GetProperty("output")[0];
+            if (message.GetProperty("type").GetString() != "message" ||
+                message.GetProperty("content")[0].GetProperty("text").GetString() is not { Length: > 0 } text) {
+                return Result("incomplete");
+            }
+            if (text.Length > DashboardProbe.MaxAnswer) {
+                int end = DashboardProbe.MaxAnswer - 1;
+                text = text[..(char.IsHighSurrogate(text[end - 1]) ? end - 1 : end)] + "…";
+            }
+            JsonElement usage = root.GetProperty("usage");
+            long? Counter(string name) => usage.ValueKind == JsonValueKind.Object &&
+                usage.TryGetProperty(name, out JsonElement counter) && counter.TryGetInt64(out long value) ? value : null;
+            return Result(null, text, Counter("input_tokens"), Counter("output_tokens"));
+        } catch (OperationCanceledException) {
+            return Result(cancellation.IsCancellationRequested ? "cancelled" : "timeout");
+        } catch (Exception error) when (error is IOException or HttpRequestException or InvalidDataException or
+            ProviderReplyException or RequestValidationException or JsonException) {
+            return Result(GatewayError.FromException(error).Code);
         }
     }
 
@@ -96,7 +131,7 @@ internal sealed class ResponseService : IDisposable {
         CancellationToken interrupted) {
         var identity = new ModelIdentity(route.Selection.ProviderId, route.Selection.ModelId);
         var options = new ChatAdapterOptions(alias, route.Model.Id, route.Model.CacheConvention,
-            route.Selection.Effort, route.Model.SupportsTools, route.Provider.Protocol);
+            route.Selection.Effort, route.Model.SupportsTools, route.Provider.Protocol, route.Model.TextOnly);
         GatewayError? failure = null;
         bool sent = false;
         bool success = false;

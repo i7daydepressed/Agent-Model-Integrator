@@ -48,10 +48,10 @@ internal sealed class MacProviderVault : IProviderVault, IDisposable {
     }
 
     // при успехе вызывающий освобождает полученные данные через CFRelease
-    private nint CopyData(string providerId) {
+    private nint CopyData(string providerId, bool interactive = false) {
         ValidateProvider(providerId);
         using var query = new KeychainQuery();
-        SelectAccount(query, providerId);
+        SelectAccount(query, providerId, interactive: interactive);
         query.SetBoolean("kSecReturnData", true);
 
         // https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/OSX/libsecurity_keychain/lib/SecItem.cpp#L4950-L4998
@@ -64,6 +64,28 @@ internal sealed class MacProviderVault : IProviderVault, IDisposable {
             throw new IOException();
         }
         return result;
+    }
+
+    // только в одноразовом процессе с тем же исполняемым файлом, без выдачи секрета
+    internal static KeyProblem RequestInChild(string providerId) {
+        if (!UsesUserKeychain) {
+            return new(KeyStage.Access);
+        }
+        using var vault = new MacProviderVault();
+        try {
+            // обычное открытие связки запрещает диалоги во всем процессе
+            _ = vault.UserKeychain();
+            // https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/OSX/libsecurity_keychain/lib/SecKeychain.cpp#L867-L875
+            RequireSuccess(SecKeychainSetUserInteractionAllowed(1), KeyStage.Access);
+            nint data = vault.CopyData(providerId, interactive: true);
+            if (data == 0) {
+                return new(KeyStage.Conflict);
+            }
+            KeychainQuery.CFRelease(data);
+            return default;
+        } catch (KeyStorageException error) {
+            return error.Problem;
+        }
     }
 
     public void Write(string providerId, string key) {
@@ -110,11 +132,13 @@ internal sealed class MacProviderVault : IProviderVault, IDisposable {
         }
     }
 
-    private void SelectAccount(KeychainQuery query, string providerId, bool adding = false) {
+    private void SelectAccount(KeychainQuery query, string providerId, bool adding = false, bool interactive = false) {
         query.SetConstant("kSecClass", "kSecClassGenericPassword");
         query.SetText("kSecAttrService", "local.ami.provider");
         query.SetText("kSecAttrAccount", providerId);
-        query.SetConstant("kSecUseAuthenticationUI", "kSecUseAuthenticationUIFail");
+        if (!interactive) {
+            query.SetConstant("kSecUseAuthenticationUI", "kSecUseAuthenticationUIFail");
+        }
 
         // явно выбираем одну реализацию Keychain, без перехода к другой при отказе
         // https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/OSX/libsecurity_keychain/lib/SecItem.cpp#L4108-L4156

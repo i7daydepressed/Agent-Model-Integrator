@@ -79,7 +79,7 @@ internal sealed class ServiceChannel(
                 DashboardSnapshot snapshot = await dashboard.RunAsync(command, cancellation);
                 ReportDashboard(requestId, snapshot);
             } else if (command == "dashboard" && requestId is not null) {
-                ReportDashboard(requestId, new DashboardSnapshot("unavailable", [], 0, 1, false));
+                ReportDashboard(requestId, new DashboardSnapshot("unavailable", [], false));
             } else if (command == "access") {
                 var access = new {
                     state = "ready",

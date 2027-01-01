@@ -8,9 +8,12 @@ internal sealed class ConnectionRegistry {
     private readonly IProviderVault vault;
     private readonly ConnectionSettingsStore store;
     private Dictionary<string, ProviderBinding> bindings;
+    private Dictionary<ModelIdentity, ModelOverride> preferences;
     private readonly HashSet<ModelIdentity> verified = [];
     private readonly HashSet<string> rejectedKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<ModelIdentity, ModelActivity> activity = [];
+    // живет только в памяти этого процесса, отдельно от обычных ответов в чате
+    private readonly Dictionary<ModelIdentity, DashboardProbe> checks = [];
     private readonly Dictionary<string, HashSet<string>> catalogs = new(StringComparer.Ordinal);
     private readonly HashSet<string> stale = new(StringComparer.Ordinal);
     private readonly HashSet<string> locked = new(StringComparer.Ordinal);
@@ -23,6 +26,7 @@ internal sealed class ConnectionRegistry {
         this.vault = vault;
         this.store = store;
         bindings = store.Load();
+        preferences = store.LoadModels();
         foreach ((string provider, ProviderBinding binding) in bindings) {
             _ = ReadKey(provider, binding.Revision);
         }
@@ -161,6 +165,40 @@ internal sealed class ConnectionRegistry {
         }
     }
 
+    internal ModelSettings? Settings(ModelIdentity model) {
+        lock (Gate) {
+            return preferences.TryGetValue(model, out ModelOverride? entry) &&
+                Revision(model.ProviderId) == entry.Revision ? entry.Settings : null;
+        }
+    }
+
+    internal void SaveSettings(ModelIdentity model, Guid revision, ModelSettings? settings, bool enabled) {
+        lock (Gate) {
+            if (Revision(model.ProviderId) != revision || !catalogs.TryGetValue(model.ProviderId, out var known) ||
+                stale.Contains(model.ProviderId) || locked.Contains(model.ProviderId) ||
+                settings is not null && !settings.IsValid()) {
+                throw new InvalidOperationException();
+            }
+            var next = preferences.Values.Where(item => item.Revision == Revision(item.Identity.ProviderId))
+                .ToDictionary(item => item.Identity);
+            if (settings is null) {
+                next.Remove(model);
+            } else {
+                next[model] = new ModelOverride(model, revision, settings);
+            }
+            store.SaveModels(next.Values);
+            preferences = next;
+            if (enabled) {
+                known.Add(model.ModelId);
+            } else {
+                known.Remove(model.ModelId);
+            }
+            checks.Remove(model);
+            activity.Remove(model);
+            verified.Remove(model);
+        }
+    }
+
     public bool AccessVerified(ModelIdentity model) {
         lock (Gate) {
             return verified.Contains(model);
@@ -168,9 +206,25 @@ internal sealed class ConnectionRegistry {
     }
 
     private void ClearActivity(string providerId, IReadOnlySet<string>? keep = null) {
+        foreach (ModelIdentity identity in checks.Keys.Where(item => item.ProviderId == providerId &&
+            keep?.Contains(item.ModelId) != true).ToArray()) {
+            checks.Remove(identity);
+        }
         foreach (ModelIdentity identity in activity.Keys.Where(item => item.ProviderId == providerId &&
             keep?.Contains(item.ModelId) != true).ToArray()) {
             activity.Remove(identity);
+        }
+    }
+
+    internal DashboardProbe? LastCheck(ModelIdentity model) {
+        lock (Gate) {
+            return checks.GetValueOrDefault(model);
+        }
+    }
+
+    internal void SaveCheck(ModelIdentity model, DashboardProbe result) {
+        lock (Gate) {
+            checks[model] = result;
         }
     }
 
@@ -281,7 +335,11 @@ internal sealed class ConnectionRegistry {
         }
     }
 
-    public void Reconcile(string providerId, IReadOnlySet<string> confirmedModels, string recipient) {
+    public void Reconcile(
+        string providerId,
+        IReadOnlySet<string> confirmedModels,
+        string recipient,
+        IReadOnlySet<string>? searchable = null) {
         lock (Gate) {
             ClearActivity(providerId, confirmedModels);
             catalogs[providerId] = new HashSet<string>(confirmedModels, StringComparer.Ordinal);
@@ -290,7 +348,8 @@ internal sealed class ConnectionRegistry {
             }
             ActionGrant[] current = bindings[providerId].Grants;
             ActionGrant[] kept = current.Where(grant =>
-                confirmedModels.Contains(grant.ModelId) && grant.Recipient == recipient).ToArray();
+                confirmedModels.Contains(grant.ModelId) && grant.Recipient == recipient &&
+                (searchable is null || searchable.Contains(grant.ModelId))).ToArray();
             verified.RemoveWhere(model => model.ProviderId == providerId && !confirmedModels.Contains(model.ModelId));
             if (current.Length != kept.Length) {
                 SaveGrants(providerId, kept);

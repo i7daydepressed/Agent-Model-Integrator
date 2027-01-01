@@ -32,6 +32,7 @@ internal static class KeyServiceTests {
             await CheckChangesAsync(directory.FullName, registry, vault, clock);
             await CheckFramesAsync(directory.FullName, registry, clock);
             await CheckFailuresAsync(directory.FullName, registry, vault, clock);
+            await CheckRestoreAsync(directory.FullName);
             await CheckUnavailableAsync(directory.FullName, registry, vault, clock);
             Console.WriteLine("PASS: канал ключей, отмена, срок доступа, две записи и отказ сохранения");
         } finally {
@@ -214,6 +215,77 @@ internal static class KeyServiceTests {
                 default, new(KeyStage.Recovery, -25308));
             await ExchangeAsync(client, KeyAction.AddSber, ticket, "fixture-recovery", failed);
             Require(!blocked.Configured("sber"), "восстановление не завершилось");
+        });
+    }
+
+    private static async Task CheckRestoreAsync(string directory) {
+        string state = Directory.CreateDirectory(Path.Combine(directory, "restore")).FullName;
+        var vault = new MemoryVault();
+        var registry = new ConnectionRegistry(vault, new ConnectionSettingsStore(state));
+        registry.ReplaceKey("cloudru", "fixture-original");
+        registry.ReplaceKey("sber", "fixture-peer");
+        string? cloud = vault.Read("cloudru");
+        string? sber = vault.Read("sber");
+        vault.DeniedProvider = "cloudru";
+        var clock = new SearchClock();
+        int count = 0;
+        var pending = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async Task<KeyProblem> ConfirmAccess(string provider, CancellationToken stop) {
+            Require(provider == vault.DeniedProvider, "запрос без отказа связки");
+            switch (++count) {
+                case 1:
+                    return new(KeyStage.Read, -128);
+                case 2:
+                    return new(KeyStage.Read, -25293);
+                case 3:
+                    return default;
+                case 4:
+                    pending.SetResult(stop);
+                    await Task.Delay(Timeout, stop);
+                    return default;
+                default:
+                    vault.DeniedProvider = null;
+                    return default;
+            }
+        }
+
+        var service = new KeyService(registry, _ => Task.FromResult(true), clock, ConfirmAccess);
+        var unavailable = new KeyReceipt(KeyOutcome.Opened, KeySlot.Unavailable, KeySlot.Stored,
+            new(KeyStage.Approval, -25293));
+        await WithChannelAsync(directory, service, async client => {
+            await ExchangeAsync(client, KeyAction.RestoreCloud, Guid.Empty, "", KeyReceipt.Denied);
+            Guid ticket = await ExchangeAsync(client, KeyAction.Open, Guid.Empty, "", unavailable);
+            await ExchangeAsync(client, KeyAction.RestoreSber, ticket, "", unavailable with { Outcome = KeyOutcome.Changed });
+            await ExchangeAsync(client, KeyAction.RestoreCloud, ticket, "x", KeyReceipt.Denied);
+            ticket = await ExchangeAsync(client, KeyAction.Open, Guid.Empty, "", unavailable);
+            clock.Advance(KeyTransport.Lifetime);
+            await ExchangeAsync(client, KeyAction.RestoreCloud, ticket, "", KeyReceipt.Denied);
+            Require(count == 0, "лишний системный запрос");
+            ticket = await ExchangeAsync(client, KeyAction.Open, Guid.Empty, "", unavailable);
+            await ExchangeAsync(client, KeyAction.RestoreCloud, ticket, "",
+                unavailable with { Outcome = KeyOutcome.AccessCancelled });
+            await ExchangeAsync(client, KeyAction.RestoreCloud, ticket, "",
+                unavailable with { Outcome = KeyOutcome.AccessFailed });
+            await ExchangeAsync(client, KeyAction.RestoreCloud, ticket, "",
+                unavailable with { Outcome = KeyOutcome.TemporaryAccess });
+            await SendAsync(client, KeyAction.RestoreCloud, ticket, "");
+            CancellationToken cancel = await pending.Task.WaitAsync(Timeout);
+            Require(registry.InspectSlot("sber", out _) == KeySlot.Stored, "заблокирован соседний ключ");
+            await SendAsync(client, KeyAction.Close, Guid.Empty, "");
+            await ReceiveAsync(client, ticket, KeyReceipt.Denied);
+            Require(cancel.IsCancellationRequested, "запрос остался после закрытия окна");
+            ticket = await ExchangeAsync(client, KeyAction.Open, Guid.Empty, "", unavailable);
+            await ExchangeAsync(client, KeyAction.RestoreCloud, ticket, "", BothSaved with { Outcome = KeyOutcome.Restored });
+            Require(count == 5 && vault.Read("cloudru") == cloud && vault.Read("sber") == sber,
+                "восстановление изменило ключи");
+            vault.DeniedProvider = "sber";
+            var peer = new KeyReceipt(KeyOutcome.Opened, KeySlot.Stored, KeySlot.Unavailable,
+                default, new(KeyStage.Approval, -25293));
+            ticket = await ExchangeAsync(client, KeyAction.Open, Guid.Empty, "", peer);
+            await ExchangeAsync(client, KeyAction.RestoreCloud, ticket, "", peer with { Outcome = KeyOutcome.Changed });
+            await ExchangeAsync(client, KeyAction.RestoreSber, ticket, "", BothSaved with { Outcome = KeyOutcome.Restored });
+            Require(count == 6 && vault.Read("sber") == sber, "запрос не дошел до второго провайдера");
         });
     }
 

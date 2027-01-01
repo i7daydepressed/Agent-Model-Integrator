@@ -8,4 +8,9 @@ internal sealed record DashboardProvider(
     bool Deferred,
     bool KeyRejected,
     DashboardModel[] Models,
-    int Total);
+    int Total,
+    DashboardView View,
+    int Pages,
+    int Matches,
+    int UnknownCount,
+    int UnavailableCount);

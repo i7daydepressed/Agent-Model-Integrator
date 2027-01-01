@@ -124,7 +124,7 @@ class Rpc:
         if "id" in message and "method" in message:
             self.send({"id": message["id"], "error": {"code": -32601, "message": "Fixture only"}})
             raise AssertionError("Unexpected client action")
-        if message.get("method") in ("turn/completed", "item/completed"):
+        if message.get("method") in ("turn/completed", "item/completed", "thread/tokenUsage/updated"):
             self.notes.append(message)
 
     def call(self, method, params):
@@ -315,6 +315,7 @@ def probe_studio(dll, binary):
                 aliases[MODEL]: ("Cloud.ru · GigaChat 4 708B", "none", ("none",)),
                 aliases[check_sber.SBER708]: ("Sber AI Studio · GigaChat 4 708B", "none", ("none",)),
                 aliases[check_sber.SBER37]: ("Sber AI Studio · GigaChat 4 37B", "none", ("none",)),
+                aliases[check_sber.OMNI]: ("Sber AI Studio · GigaChat 3.5 Omni · только текст", "none", ("none",)),
             }
             scratch = root / "profile"
             options = profile(scratch, service)
@@ -325,12 +326,54 @@ def probe_studio(dll, binary):
                     mock = cloud if model == MODEL else sber
                     marker = check_sber.marker(mock) + " synthetic"
                     client.turn(options["cwd"], slug, "none", marker, mock.reply[model])
+                    expected_window = 124_518 if model == check_sber.OMNI else 950_000
+                    windows = [note["params"]["tokenUsage"]["modelContextWindow"] for note in client.notes
+                               if note["method"] == "thread/tokenUsage/updated"]
+                    require(windows and windows[-1] == expected_window, "Окно Codex для " + model)
                     cli(command, options, slug, "none", marker, mock.reply[model])
             require(cloud.calls == [(MODEL, "codex", 0)] * 2, "Cloud.ru studio calls")
-            require(sber.calls == [(model, "codex", 0) for model in check_sber.SBER_MODELS for _ in range(2)],
+            require(sber.calls == [(model, "codex", 0) for model in (*check_sber.SBER_MODELS, check_sber.OMNI) for _ in range(2)],
                     "Sber studio calls")
-            return dict(visible=len(aliases), app_server_turns=3, cli_turns=3,
+            return dict(visible=len(aliases), app_server_turns=4, cli_turns=4,
                         cloud_posts=len(cloud.calls), sber_posts=len(sber.calls))
+
+
+def probe_context(dll, binary):
+    """Имитатор меняет только счетчики первого ответа. Контекст сжимает установленный Codex."""
+    cases = {}
+    with tempfile.TemporaryDirectory(prefix="ami-context-") as folder, check_sber.providers() as (cloud, sber):
+        root = Path(folder).resolve()
+        cloud.mode = sber.mode = "codex"
+        with catalog_service(dll, root / "state", cloud, sber, only="studio") as service:
+            aliases, _ = check_sber.catalog(service, cloud, sber)
+            scratch = root / "profile"
+            options = profile(scratch, service)
+            with app(sandbox(binary, scratch, service.port), options) as client:
+                client.models()
+                for model in (MODEL, *check_sber.SBER_MODELS):
+                    mock = cloud if model == MODEL else sber
+                    slug = aliases[model]
+                    results = []
+                    for total in (250_000, 258_000):
+                        start = client.call("thread/start", {
+                            "cwd": str(options["cwd"]), "sandbox": "read-only", "ephemeral": True,
+                            "modelProvider": "ami", "model": slug, "config": {"model_reasoning_effort": "none"},
+                        })
+                        thread = start["thread"]["id"]
+                        before = len(mock.calls)
+                        mock.next_total = total
+                        for turn in ("first", "second"):
+                            client.message(thread, check_sber.marker(mock) + " " + turn,
+                                           mock.reply[model], model=slug, effort="none")
+                        compacted = any(event.get("method") == "item/completed" and
+                                        event["params"].get("threadId") == thread and
+                                        event["params"]["item"]["type"] == "contextCompaction"
+                                        for event in client.notes)
+                        results.append([total, compacted, len(mock.calls) - before])
+                    cases[model] = results
+                    require(results == [[250_000, False, 2], [258_000, True, 3]],
+                            "Порог сжатия в Codex для " + model)
+    return cases
 
 
 def main():
@@ -343,6 +386,7 @@ def main():
         try:
             result = probe(str(args.dll.resolve()), binary.resolve(strict=True))
             result["studio"] = probe_studio(str(args.dll.resolve()), binary.resolve(strict=True))
+            result["context"] = probe_context(str(args.dll.resolve()), binary.resolve(strict=True))
             print(json.dumps(result, ensure_ascii=False), flush=True)
         except Exception as error:
             # только известные сообщения проверок, без stderr, путей, адресов и тел

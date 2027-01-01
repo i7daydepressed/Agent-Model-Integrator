@@ -12,6 +12,8 @@ internal sealed record DashboardModel(
     string? Token,
     bool Suspended,
     string? UnavailableReason,
-    string? ProbeEffort) {
+    string? ProbeEffort,
+    DashboardProbe? Probe,
+    DashboardSettings? Settings = null) {
     public const string ProbeQuestion = "Ответь только числом. Сколько будет 17 + 26?";
 }

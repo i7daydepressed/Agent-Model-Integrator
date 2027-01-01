@@ -18,6 +18,8 @@ internal sealed class CodexProfileAdapter {
         this.clientAvailable = clientAvailable ?? CodexClientInstallation.IsAvailable;
     }
 
+    public bool UsesDirectory(string path) => string.Equals(path, codexHome, StringComparison.Ordinal);
+
     public CodexProfileResult Status(CodexProfileKind kind) {
         lock (gate) {
             return Safely(() => Inspect(kind, preview: false));
@@ -50,15 +52,30 @@ internal sealed class CodexProfileAdapter {
         using CodexProfileDirectory directory = CodexProfileDirectory.Open(codexHome);
         CodexProfileFile? target = directory.Read(TargetName(kind));
         CodexProfileFile? common = ReadCommon(kind, directory);
-        CodexProfileEdit edit = CodexProfileText.Build(kind, address.BaseUrl, target, common);
+        CodexProfileEdit edit;
+        try {
+            edit = CodexProfileText.Build(kind, address.BaseUrl, target, common);
+        } catch (CodexProfileFailure failure) {
+            return Result(failure.Code) with {
+                Common = failure.Common,
+                Reason = failure.Reason,
+                Connection = failure.Code == "conflict"
+                    ? CodexProfileText.DescribeConnection(failure.Common ? common : target)
+                    : null
+            };
+        }
+        string connection = CodexProfileText.DescribeConnection(target);
         if (!preview || edit.Content is null) {
-            return Result(edit.Code);
+            return Result(edit.Code) with { Connection = connection };
         }
 
+        CodexFieldChange[] fields = CodexProfileText.PreviewFields(target, edit);
         string token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24));
         byte[] fingerprint = Fingerprint(kind, directory, target, common);
         plans[kind] = new(token, fingerprint);
-        return new("preview", token, edit.Changes);
+        return new("preview", token, edit.Changes) {
+            Connection = connection, CreatesFile = target is null, Fields = fields
+        };
     }
 
     private CodexProfileResult ApplyPlan(CodexProfileKind kind, CodexProfilePlan plan) {
@@ -143,10 +160,15 @@ internal sealed class CodexProfileAdapter {
         }
     }
 
-    private static CodexProfileFile? ReadCommon(CodexProfileKind kind, CodexProfileDirectory directory) =>
-        kind == CodexProfileKind.Cli ? directory.Read("config.toml") : null;
+    private static CodexProfileFile? ReadCommon(CodexProfileKind kind, CodexProfileDirectory directory) {
+        try {
+            return kind == CodexProfileKind.Cli ? directory.Read("config.toml") : null;
+        } catch (CodexProfileFailure failure) {
+            throw new CodexProfileFailure(failure.Code, failure.Reason, common: true);
+        }
+    }
 
-    private static string TargetName(CodexProfileKind kind) => kind switch {
+    internal static string TargetName(CodexProfileKind kind) => kind switch {
         CodexProfileKind.Cli => "ami.config.toml",
         CodexProfileKind.Desktop => "config.toml",
         _ => throw new CodexProfileFailure("invalid_profile")
@@ -156,7 +178,7 @@ internal sealed class CodexProfileAdapter {
         try {
             return action();
         } catch (CodexProfileFailure error) {
-            return Result(error.Code);
+            return Result(error.Code) with { Reason = error.Reason, Common = error.Common };
         } catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) {
             return Result("write_failed");
         }

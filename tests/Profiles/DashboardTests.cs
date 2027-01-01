@@ -1,3 +1,4 @@
+using Ami.Codex;
 using Ami.Configuration;
 using Ami.Desktop;
 using Avalonia;
@@ -81,19 +82,64 @@ internal static class DashboardTests {
                 .Where(button => button.Content is "Проверить доступ").ToArray();
             Button Action(string name) => window.GetVisualDescendants().OfType<Button>()
                 .Single(button => button.Content as string == name);
-            Require(Checks().Length == 3, "проверка только доступных моделей");
+            Button Edit(int index = 2) => window.GetVisualDescendants().OfType<Button>()
+                .Where(button => button.Content is "Настроить модель").ElementAt(index);
+            Click(Edit());
+            await UntilAsync(() => Has(window, "Настройки модели"));
+            TextBox[] fields = window.GetVisualDescendants().OfType<TextBox>().ToArray();
+            Require(fields.Length == 2 && fields[0].Text == "1000000" && fields[1].Text == "258000", "исходное окно");
+            fields[0].Text = "200000";
+            await UntilAsync(() => !Action("Сохранить").IsEnabled);
+            fields[1].Text = "150000";
+            await UntilAsync(() => Has(window, "190 000") && Action("Сохранить").IsEnabled);
+            Capture(window, "model-settings");
+            Click(Action("Отмена"));
+            await UntilAsync(() => Boxes(window).Length == 5);
+            Click(Edit());
+            await UntilAsync(() => Has(window, "950 000"));
+            window.GetVisualDescendants().OfType<TextBox>().Last().Text = "154000";
+            Click(Action("Сохранить"));
+            await UntilAsync(() => Boxes(window).Length == 5 && Has(window, "154 000"));
+            Click(Edit());
+            await UntilAsync(() => Has(window, "Вернуть исходные"));
+            Click(Action("Вернуть исходные"));
+            await UntilAsync(() => Boxes(window).Length == 5 && !Has(window, "154 000"));
+            Click(Edit(4));
+            await UntilAsync(() => Has(window, "Провайдер не описал"));
+            ComboBox choice = window.GetVisualDescendants().OfType<ComboBox>().Single();
+            Require(choice.SelectedIndex == 0 && choice.IsEnabled, "исходный режим новой модели");
+            Capture(window, "model-mode");
+            Click(Action("Сохранить"));
+            await UntilAsync(() => Checks().Length == 5 && Boxes(window).Length == 5);
+            Require(!Boxes(window)[4].IsEnabled, "нет поиска в текстовом режиме");
+            Click(Edit(4));
+            await UntilAsync(() => Has(window, "Вернуть исходные"));
+            Click(Action("Вернуть исходные"));
+            await UntilAsync(() => Boxes(window).Length == 5 && Checks().Length == 4);
+            Require(Checks().Length == 4, "проверка только доступных моделей");
             Click(Checks()[2]);
             await UntilAsync(() => Has(window, "Отправить запрос"));
             Require(Has(window, "Sber AI Studio") && Has(window, "GigaChat-4-37B-A4B") &&
                 Has(window, "взять плату") && Has(window, "17 + 26"), "предупреждение перед отправкой");
             Capture(window, "confirm");
             Click(Action("Отмена"));
-            await UntilAsync(() => Checks().Length == 3);
+            await UntilAsync(() => Checks().Length == 4);
             await StepAsync("cancelled");
             Click(Checks()[2]);
             await UntilAsync(() => Has(window, "Отправить запрос"));
             Click(Action("Отправить запрос"));
-            await UntilAsync(() => Has(window, "Модель ответила") && Boxes(window).Length == 5);
+            await UntilAsync(() => Has(window, "Модель ответила") && Has(window, "Повторить запрос"));
+            Require(Has(window, "Входные токены") && Has(window, "Выходные токены") &&
+                Has(window, "Длительность") && Has(window, "53"), "ответ и счетчики");
+            Capture(window, "result");
+            Require(await service.RequestAsync("dashboard"), "обновление статуса");
+            await UntilAsync(() => Has(window, "К списку моделей"));
+            Click(Action("К списку моделей"));
+            await UntilAsync(() => Boxes(window).Length == 5);
+            Click(Action("Результат проверки"));
+            await UntilAsync(() => Has(window, "Модель ответила") && Has(window, "53"));
+            Click(Action("К списку моделей"));
+            await UntilAsync(() => Boxes(window).Length == 5);
             Require(Boxes(window)[0].IsChecked == true && Boxes(window)[2].IsChecked == false,
                 "проверка не меняет разрешения");
             Require(service.Status.Dashboard!.Providers.Single(p => p.Id == "sber")
@@ -113,6 +159,37 @@ internal static class DashboardTests {
             Require(second.Verified && second.AnsweredAt > first.AnsweredAt && second.Search, "второй ответ");
             await UntilAsync(() => Has(window, "Провайдер ограничил"));
             Capture(window, "limit");
+            Click(Action("Результат проверки"));
+            bool ShownAnswer() => window.GetVisualDescendants().OfType<TextBlock>().Any(block => block.Text == "53");
+            await UntilAsync(() => Has(window, "Модель ответила") && ShownAnswer());
+            Click(Action("Повторить запрос"));
+            await UntilAsync(() => Has(window, "Ответ не получен") && Has(window, "Провайдер ограничил"));
+            Require(!ShownAnswer(), "после отказа виден прежний ответ");
+            Require(await service.RequestAsync("dashboard"), "проверка статуса после отказа");
+            await UntilAsync(() => Has(window, "Ответ не получен") && Action("Повторить запрос").IsEnabled);
+            Capture(window, "retry");
+            await StepAsync("retry");
+            Click(Action("Повторить запрос"));
+            await UntilAsync(() => Has(window, "Модель ответила") && ShownAnswer());
+            Click(Action("К списку моделей"));
+            await UntilAsync(() => Boxes(window).Length == 5);
+            var query = window.GetVisualDescendants().OfType<TextBox>().Last();
+            query.Text = "37b-a4b";
+            Click(window.GetVisualDescendants().OfType<Button>().Last(button => button.Content is "Найти"));
+            await UntilAsync(() => Boxes(window).Length == 2 && Has(window, "Результат проверки"));
+            Click(window.GetVisualDescendants().OfType<Button>().Last(button => button.Content is "Сбросить"));
+            await UntilAsync(() => Boxes(window).Length == 5);
+            Button Toggle() => window.GetVisualDescendants().OfType<Button>().Single(button =>
+                button.Content is string name && name.Contains("Не подтверждены · 1"));
+            Click(Toggle());
+            await UntilAsync(() => Boxes(window).Length == 4);
+            window.GetVisualDescendants().OfType<TextBox>().Last().Text = "Omni";
+            Click(window.GetVisualDescendants().OfType<Button>().Last(button => button.Content is "Найти"));
+            await UntilAsync(() => Boxes(window).Length == 2 && Has(window, "Omni"));
+            Click(window.GetVisualDescendants().OfType<Button>().Last(button => button.Content is "Сбросить"));
+            await UntilAsync(() => Boxes(window).Length == 4);
+            Click(Toggle());
+            await UntilAsync(() => Boxes(window).Length == 5);
             Click(Boxes(window)[0]);
             await UntilAsync(() => Boxes(window)[0].IsChecked == false && Boxes(window)[0].IsEnabled);
             Button profileTab = window.GetVisualDescendants().OfType<Button>().Single(button =>
@@ -120,6 +197,13 @@ internal static class DashboardTests {
             Click(profileTab);
             await UntilAsync(() => Has(window, "Уже открытый клиент"));
             Capture(window, "profiles");
+            if (CodexClientInstallation.IsAvailable(CodexProfileKind.Desktop)) {
+                Click(Action("Codex Desktop"));
+                await UntilAsync(() => Has(window, "Применить"));
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                Capture(window, "preview");
+                Click(Action("Отмена"));
+            }
             window.Width = window.MinWidth;
             window.Height = window.MinHeight;
             await UntilAsync(() => window.ClientSize.Width <= window.MinWidth + 1);
@@ -161,6 +245,19 @@ internal static class DashboardTests {
         await UntilAsync(() => window.Editor is { IsVisible: true });
         KeyWindow editor = window.Editor!;
         Require(Has(editor, "Ключ задан") && !Has(window, "Ключ задан"), "отдельное окно");
+        if (Environment.GetEnvironmentVariable("AMI_TEST_KEY_ERROR") == "1") {
+            Require(Has(editor, "Код macOS -25293"), "отказ чтения");
+            Click(Find(editor, "Восстановить доступ"));
+            Require(Has(editor, "мошенники") && Has(editor, "Никому не сообщайте") &&
+                !editor.GetVisualDescendants().OfType<TextBox>().Any(), "предупреждение перед доступом");
+            Capture(editor, "key-access");
+            Click(Find(editor, "Отмена"));
+            Require(Has(editor, "Код macOS -25293"), "отмена изменила доступ");
+            Click(Find(editor, "Восстановить доступ"));
+            Click(Find(editor, "Запросить доступ в macOS"));
+            await UntilAsync(() => Has(editor, "Служба снова читает ключ"));
+            Require(!Has(editor, "fixture-"), "ключ в подтверждении");
+        }
         Capture(editor, "keys");
         Click(Find(editor, "Заменить"));
         var field = editor.GetVisualDescendants().OfType<TextBox>().Single();

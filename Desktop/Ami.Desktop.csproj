@@ -11,6 +11,7 @@
   <ItemGroup>
     <Compile Include="*.cs" />
     <Compile Include="Profiles/*.cs" />
+    <Compile Include="../Dto/ModelSettings.cs" Link="Dto/ModelSettings.cs" />
     <Compile Include="../Dto/Dashboard*.cs" Link="Dto/%(Filename)%(Extension)" />
     <Compile Include="../Dto/Key*.cs" Link="Dto/%(Filename)%(Extension)" />
     <Compile Include="../Configuration/MacKeyOwner.cs" Link="Configuration/MacKeyOwner.cs" />

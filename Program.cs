@@ -7,6 +7,10 @@ namespace Ami;
 
 internal static class Program {
     public static async Task<int> Main(string[] args) {
+        if (args is ["service", "key-access"] && MacProviderVault.UsesUserKeychain) {
+            return MacKeyAccess.RunChild(MacProviderVault.RequestInChild);
+        }
+
         if (args is ["service"]) {
             return await ManagedService.RunAsync();
         }

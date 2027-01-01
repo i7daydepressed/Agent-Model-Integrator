@@ -12,13 +12,14 @@ internal sealed class ConnectionSettingsStore(string directory, IEnumerable<stri
     private const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     private const int Limit = 256 * 1024;
     private readonly string file = Path.Combine(directory, "connections.json");
+    private readonly string modelFile = Path.Combine(directory, "model-settings.json");
     private static readonly JsonSerializerOptions Options = new() {
         AllowDuplicateProperties = false,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
     public Dictionary<string, ProviderBinding> Load() {
-        if (!Exists()) {
+        if (!Exists(file)) {
             return new(StringComparer.Ordinal);
         }
         byte[] data = File.ReadAllBytes(file);
@@ -41,7 +42,29 @@ internal sealed class ConnectionSettingsStore(string directory, IEnumerable<stri
             grant.Recipient != "exa" || grant.Id == Guid.Empty;
     }
 
-    private bool Exists() {
+    public Dictionary<ModelIdentity, ModelOverride> LoadModels() {
+        var result = new Dictionary<ModelIdentity, ModelOverride>();
+        if (!Exists(modelFile)) {
+            return result;
+        }
+        byte[] data = File.ReadAllBytes(modelFile);
+        var models = JsonSerializer.Deserialize<ModelOverride[]>(data, Options) ?? throw new InvalidDataException();
+        foreach (ModelOverride item in models) {
+            if (item?.Identity is not ModelIdentity identity || !Accepts(identity.ProviderId) ||
+                string.IsNullOrWhiteSpace(identity.ModelId) || identity.ModelId.Length > 256 ||
+                identity.ModelId.Any(char.IsControl) || item.Revision == Guid.Empty ||
+                item.Settings?.IsValid() != true || !result.TryAdd(identity, item)) {
+                throw new InvalidDataException();
+            }
+        }
+        return result;
+    }
+
+    public void SaveModels(IEnumerable<ModelOverride> models) {
+        Write(modelFile, JsonSerializer.SerializeToUtf8Bytes(models, Options));
+    }
+
+    private static bool Exists(string file) {
         FileInfo info = new(file);
         if (info.LinkTarget is not null || Directory.Exists(file)) {
             throw new InvalidDataException();
@@ -56,11 +79,14 @@ internal sealed class ConnectionSettingsStore(string directory, IEnumerable<stri
     }
 
     public void Save(Dictionary<string, ProviderBinding> bindings) {
+        Write(file, JsonSerializer.SerializeToUtf8Bytes(bindings));
+    }
+
+    private static void Write(string file, byte[] bytes) {
         if (OperatingSystem.IsWindows()) {
             throw new PlatformNotSupportedException();
         }
-        bool replace = Exists();
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(bindings);
+        bool replace = Exists(file);
         if (bytes.Length > Limit) {
             throw new InvalidDataException();
         }

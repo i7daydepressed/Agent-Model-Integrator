@@ -7,6 +7,7 @@ namespace Ami.Clients;
 internal sealed class SberAiStudioProvider : IModelProvider {
     internal const string Large = "GigaChat-4-708B-A41B";
     internal const string Small = "GigaChat-4-37B-A4B";
+    internal const string Omni = "GigaChat-3.5-Omni-435B-A28B";
     private readonly ChatCompletionsProvider transport;
     private readonly SemaphoreSlim catalog = new(1, 1);
 
@@ -49,9 +50,23 @@ internal sealed class SberAiStudioProvider : IModelProvider {
         CacheConvention cache = model.Id == Large
             ? CacheConvention.SeparateFromInputAndTotal
             : CacheConvention.Unconfirmed;
-        if (model.Id is Large or Small && model.CapabilitiesOmitted && model.UnavailableReason == "capabilities_unknown") {
+        // рабочие значения для клиента, явное ограничение каталога имеет приоритет
+        bool omitted = model.CapabilitiesOmitted && model.UnavailableReason == "capabilities_unknown";
+        if (model.Id is Large or Small && (omitted || model.UnavailableReason is null)) {
             string label = model.Id == Large ? "GigaChat 4 708B" : "GigaChat 4 37B";
-            return new ProviderModel(model.Id, label, ["none"], model.ContextWindow, cache, true);
+            int window = model.ContextWindow ?? 1_000_000;
+            return model with {
+                DisplayName = omitted ? label : model.DisplayName,
+                CacheConvention = cache,
+                ContextWindow = window,
+                CompactAt = ModelSettings.Effective(window) >= 258_000 ? 258_000 : null,
+                UnavailableReason = null,
+                SupportsTools = omitted || model.SupportsTools
+            };
+        }
+        if (model.Id == Omni && omitted) {
+            return new ProviderModel(model.Id, "GigaChat 3.5 Omni", ["none"], model.ContextWindow ?? 131_072,
+                cache, false, TextOnly: true);
         }
         return model with { CacheConvention = cache };
     }

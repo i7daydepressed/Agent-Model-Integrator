@@ -81,8 +81,9 @@ internal sealed class ModelCatalogService : IDisposable {
             return new(provider.Id, provider.DisplayName, CatalogStatus.NotLoaded, []);
         }
         var models = new List<CatalogModel>(snapshot.Models.Count);
-        foreach (ProviderModel model in snapshot.Models.Values) {
-            var identity = new ModelIdentity(provider.Id, model.Id);
+        foreach (ProviderModel source in snapshot.Models.Values) {
+            var identity = new ModelIdentity(provider.Id, source.Id);
+            ProviderModel model = Apply(source, registry.Settings(identity));
             string? reason = snapshot.Status switch {
                 CatalogStatus.Ready => model.UnavailableReason,
                 CatalogStatus.AccessDenied => "access_denied",
@@ -113,6 +114,8 @@ internal sealed class ModelCatalogService : IDisposable {
             if (!snapshot.Models.TryGetValue(selection.ModelId, out ProviderModel? model)) {
                 return SelectionResult.Reject(SelectionError.UnknownModel);
             }
+            var identity = new ModelIdentity(client.Id, selection.ModelId);
+            model = Apply(model, registry.Settings(identity));
             if (model.UnavailableReason is not null) {
                 return SelectionResult.Reject(model.UnavailableReason switch {
                     "access_denied" => SelectionError.AccessDenied,
@@ -124,6 +127,68 @@ internal sealed class ModelCatalogService : IDisposable {
                 return SelectionResult.Reject(SelectionError.UnsupportedEffort);
             }
             return SelectionResult.Accept(new SelectedRoute(selection, model, client, revision));
+        }
+    }
+
+    // локальный профиль не может открыть запрещенную модель или повысить лимит провайдера
+    private static bool Accepts(ProviderModel source, ModelSettings settings) {
+        if (!settings.IsValid() || source.ContextWindow is int maximum &&
+            (settings.Window is null || settings.Window > maximum)) {
+            return false;
+        }
+        return source.UnavailableReason switch {
+            null => settings.Mode == "default",
+            "capabilities_unknown" => settings.Mode == "text" ||
+                settings.Mode == "tools" && source.MayEnableTools,
+            _ => false
+        };
+    }
+
+    private static ProviderModel Apply(ProviderModel source, ModelSettings? settings) {
+        if (settings is null || !Accepts(source, settings)) {
+            return source;
+        }
+        return source with {
+            ContextWindow = settings.Window,
+            CompactAt = settings.Threshold,
+            CustomSettings = true,
+            TextOnly = source.TextOnly || settings.Mode == "text",
+            SupportsTools = settings.Mode == "tools" || settings.Mode == "default" && source.SupportsTools,
+            UnavailableReason = null
+        };
+    }
+
+    internal DashboardSettings? DescribeSettings(CatalogModel entry, int? threshold) {
+        lock (registry.Gate) {
+            if (entry.UnavailableReason is not (null or "capabilities_unknown")) {
+                return null;
+            }
+            ProviderModel source = snapshots[entry.Identity.ProviderId].Models[entry.Identity.ModelId];
+            bool unknown = source.UnavailableReason == "capabilities_unknown";
+            ProviderModel model = entry.Model;
+            string mode = unknown ? model.SupportsTools && model.CustomSettings ? "tools" : "text" : "default";
+            var current = new ModelSettings(model.ContextWindow, threshold, mode);
+            return new DashboardSettings(current, source.ContextWindow, registry.Settings(entry.Identity) is not null,
+                unknown, unknown ? source.MayEnableTools : source.SupportsTools);
+        }
+    }
+
+    internal bool Configure(ModelIdentity identity, ModelSettings? settings) {
+        lock (registry.Gate) {
+            if (!snapshots.TryGetValue(identity.ProviderId, out ProviderSnapshot? snapshot) ||
+                snapshot.Status != CatalogStatus.Ready || registry.Revision(identity.ProviderId) != snapshot.Revision ||
+                !snapshot.Models.TryGetValue(identity.ModelId, out ProviderModel? source) ||
+                source.UnavailableReason is not (null or "capabilities_unknown") ||
+                settings is not null && !Accepts(source, settings)) {
+                return false;
+            }
+            ProviderModel model = Apply(source, settings);
+            if ((!model.SupportsTools || model.TextOnly || model.UnavailableReason is not null) && registry.HasSavedSearch(identity)) {
+                return false;
+            }
+            registry.SaveSettings(identity, snapshot.Revision, settings, model.UnavailableReason is null);
+            Version++;
+            return true;
         }
     }
 
@@ -166,9 +231,19 @@ internal sealed class ModelCatalogService : IDisposable {
                 }
 
                 // решение об удалении модели принимаем только после последней страницы
-                var confirmed = models.Values.Where(model => model.UnavailableReason is null)
-                    .Select(model => model.Id).ToHashSet(StringComparer.Ordinal);
-                registry.Reconcile(providerId, confirmed, "exa");
+                var confirmed = new HashSet<string>(StringComparer.Ordinal);
+                var searchable = new HashSet<string>(StringComparer.Ordinal);
+                foreach (ProviderModel source in models.Values) {
+                    var identity = new ModelIdentity(providerId, source.Id);
+                    ProviderModel model = Apply(source, registry.Settings(identity));
+                    if (model.UnavailableReason is null) {
+                        confirmed.Add(model.Id);
+                        if (model.SupportsTools && !model.TextOnly) {
+                            searchable.Add(model.Id);
+                        }
+                    }
+                }
+                registry.Reconcile(providerId, confirmed, "exa", searchable);
                 CatalogStatus state = models.Count == 0 ? CatalogStatus.Empty : CatalogStatus.Ready;
                 deferred.Remove(providerId);
                 snapshots[providerId] = new ProviderSnapshot(revision, state, models, DateTimeOffset.UtcNow);

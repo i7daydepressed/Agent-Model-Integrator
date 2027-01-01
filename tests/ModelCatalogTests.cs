@@ -193,6 +193,7 @@ internal static class ModelCatalogTests {
         Require(known.UnavailableReason is null && known.SupportsTools && known.Efforts.Single() == "none");
         Require(known.CacheConvention == routes[0].CacheConvention && known.ContextWindow == 1000000);
         Require(Describe(new { id, available = false }).UnavailableReason == "access_denied");
+        Require(Describe(new { id, efforts = new[] { "other" } }).UnavailableReason == "unsupported_effort");
         Require(Describe(new { id = "other" }).UnavailableReason == "capabilities_unknown");
         Require(Describe(new { id, supports_tools = false }).UnavailableReason == "capabilities_unknown");
         ProviderModel limited = Describe(new { id, supports_tools = false, efforts = new[] { "high" } });

@@ -32,7 +32,13 @@ internal static class SberTests {
         ProviderModel small = SberAiStudioProvider.Describe(raw with { Id = SberAiStudioProvider.Small });
         Require(large.CacheConvention == CacheConvention.SeparateFromInputAndTotal && large.SupportsTools);
         Require(small.CacheConvention == CacheConvention.Unconfirmed && small.SupportsTools);
-        Require(large.ContextWindow is null && small.ContextWindow is null);
+        Require(large.ContextWindow == 1_000_000 && small.ContextWindow == 1_000_000);
+        Require(large.CompactAt == 258_000 && small.CompactAt == 258_000);
+        ProviderModel omni = SberAiStudioProvider.Describe(raw with { Id = SberAiStudioProvider.Omni });
+        Require(omni.TextOnly && !omni.SupportsTools && omni.ContextWindow == 131_072 && omni.CompactAt is null);
+        Require(SberAiStudioProvider.Describe(raw with {
+            Id = SberAiStudioProvider.Omni, UnavailableReason = "access_denied"
+        }).UnavailableReason == "access_denied");
         Require(SberAiStudioProvider.Describe(raw with { Id = "extra" }).UnavailableReason == "capabilities_unknown");
         Require(SberAiStudioProvider.Describe(raw with { UnavailableReason = "access_denied" }).UnavailableReason == "access_denied");
         Require(SberAiStudioProvider.Describe(raw with { CapabilitiesOmitted = false }).UnavailableReason == "capabilities_unknown");

@@ -1,5 +1,6 @@
 using Ami.Api;
 using Ami.Codex;
+using Ami.Dto;
 using Ami.Configuration;
 using Microsoft.AspNetCore.Connections;
 
@@ -12,7 +13,8 @@ internal static class ManagedService {
             GatewaySettings settings = GatewaySettings.Load();
             using var vault = new MacProviderVault();
             return await RunAsync(directory, settings, service: null,
-                () => new ManagedConnection(directory, vault, settings));
+                () => new ManagedConnection(directory, vault, settings),
+                restore: MacProviderVault.UsesUserKeychain ? MacKeyAccess.RequestAsync : null);
         } catch (Exception) {
             return ServiceChannel.Fail("failed");
         }
@@ -25,7 +27,8 @@ internal static class ManagedService {
         Func<ManagedConnection>? connect = null,
         Func<string, CancellationToken, Task<bool>>? command = null,
         bool loadCatalog = false,
-        Func<CancellationToken, Task<bool>>? confirmOwner = null) {
+        Func<CancellationToken, Task<bool>>? confirmOwner = null,
+        Func<string, CancellationToken, Task<KeyProblem>>? restore = null) {
         if (!OperatingSystem.IsMacOS() || Environment.IsPrivilegedProcess ||
             !Console.IsInputRedirected || !Console.IsOutputRedirected) {
             return ServiceChannel.Fail("unsupported");
@@ -73,7 +76,7 @@ internal static class ManagedService {
                 using var keys = KeyTransport.Receive();
                 Task keyLoop = Task.CompletedTask;
                 if (keys is not null && connection is not null) {
-                    var editor = new KeyService(connection.Registry, confirmOwner ?? owner.ConfirmAsync, TimeProvider.System);
+                    var editor = new KeyService(connection.Registry, confirmOwner ?? owner.ConfirmAsync, TimeProvider.System, restore);
                     keyLoop = editor.RunAsync(keys, lifetime.Token);
                 }
                 try {

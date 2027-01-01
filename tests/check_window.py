@@ -71,8 +71,14 @@ def check(root, dll, icon):
                 sber.mode = 429
                 error, _ = response(child, payload(sber, aliases[SBER37]), 429)
                 require(error["error"]["code"] == "provider_limit", "Причина 429")
+                sber.mode = "probe-limit"
+                app.stdin.write(b"continue\n")
+                expect(b"retry")
+                require(len(sber.calls) == 3 and sber.calls[-1] == (SBER37, "probe-limit", 0), "Отказ при повторе")
+                sber.mode = "probe"
                 app.stdin.write(b"continue\n")
                 expect(b"reject")
+                require(len(sber.calls) == 4 and sber.calls[-1] == (SBER37, "probe", 0), "Повтор после 429")
                 sber.mode = "invalid-key"
                 error, _ = response(child, payload(sber, aliases[SBER37]), 401)
                 require(error["error"]["code"] == "provider_auth", "Причина 401")
@@ -94,7 +100,7 @@ def check(root, dll, icon):
                     app.kill()
                     app.wait(timeout=5)
         require(cloud.reads == 3 and sber.reads == 3, "Лишнее обновление каталогов")
-        require(len(cloud.calls) == 3 and len(sber.calls) == 5, "Лишняя отправка из окна")
+        require(len(cloud.calls) == 3 and len(sber.calls) == 7, "Лишняя отправка из окна")
     for path in state.rglob("*"):
         if path.is_file():
             require(b"fixture-" not in path.read_bytes(), "Учебный ключ в файлах службы")

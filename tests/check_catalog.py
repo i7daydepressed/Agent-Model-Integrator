@@ -142,7 +142,10 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 frame(dict(content=mock.reply[1:]))
             frame({}, "stop")
         usage = dict(prompt_tokens=5, completion_tokens=2, total_tokens=7)
-        self.wfile.write(b"data: " + json.dumps(dict(choices=[], usage=usage)).encode() + b"\n\n")
+        if mode == "zero-counters":
+            usage = dict(prompt_tokens=0, completion_tokens=0, total_tokens=0)
+        if mode != "no-counters":
+            self.wfile.write(b"data: " + json.dumps(dict(choices=[], usage=usage)).encode() + b"\n\n")
         self.wfile.write(b"data: [DONE]\n\n")
 
 

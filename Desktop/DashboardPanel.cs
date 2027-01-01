@@ -10,9 +10,15 @@ namespace Ami.Desktop;
 internal sealed class DashboardPanel : StackPanel {
     private readonly Action<string> send;
     private readonly Action<DashboardProvider, DashboardModel> confirm;
+    private readonly Action<DashboardProvider, DashboardModel> configure;
     private DashboardSnapshot? previous;
+    private readonly Dictionary<string, string> drafts = new(StringComparer.Ordinal);
 
-    public DashboardPanel(Action<string> send, Action<DashboardProvider, DashboardModel> confirm) {
+    public DashboardPanel(
+        Action<string> send,
+        Action<DashboardProvider, DashboardModel> confirm,
+        Action<DashboardProvider, DashboardModel> configure) {
+        this.configure = configure;
         this.confirm = confirm;
         this.send = send;
         Spacing = 14;
@@ -26,6 +32,7 @@ internal sealed class DashboardPanel : StackPanel {
         previous = snapshot;
         Children.Clear();
         if (snapshot is null or { Outcome: "unavailable" }) {
+            drafts.Clear();
             Children.Add(Label("Список подключений пока недоступен.", 14, Muted));
             return;
         }
@@ -36,19 +43,6 @@ internal sealed class DashboardPanel : StackPanel {
         foreach (DashboardProvider provider in snapshot.Providers) {
             Children.Add(ProviderCard(provider));
         }
-        if (snapshot.Pages > 1) {
-            var back = ActionButton("Назад", () => send($"dashboard-{snapshot.Page - 1}"));
-            var next = ActionButton("Далее", () => send($"dashboard-{snapshot.Page + 1}"));
-            back.IsEnabled = snapshot.Page > 0;
-            next.IsEnabled = snapshot.Page + 1 < snapshot.Pages;
-            Children.Add(new StackPanel {
-                Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Spacing = 12,
-                Children = { back, Label($"{snapshot.Page + 1} из {snapshot.Pages}"), next }
-            });
-        }
-
         if (snapshot.Providers.Any(item => item.Total > 0)) {
             Children.Add(Label("Чтобы запретить следующие поиски, снимите галочку. " +
                 "Клиент может запросить дополнительное подтверждение.", 13, Muted));
@@ -57,8 +51,7 @@ internal sealed class DashboardPanel : StackPanel {
 
     // при опросе службы не пересоздаем неизменившиеся элементы под курсором и фокусом
     private static bool SameRows(DashboardSnapshot before, DashboardSnapshot after) {
-        if (before.Page != after.Page || before.Pages != after.Pages ||
-            before.SearchLinked != after.SearchLinked || before.Providers.Length != after.Providers.Length) {
+        if (before.SearchLinked != after.SearchLinked || before.Providers.Length != after.Providers.Length) {
             return false;
         }
         return before.Providers.Zip(after.Providers).All(pair =>
@@ -101,14 +94,101 @@ internal sealed class DashboardPanel : StackPanel {
         if (provider.Deferred) {
             rows.Children.Add(Label("Провайдер занят. Обновите каталог ещё раз после завершения запроса.", 13, Warning));
         }
+        if (provider.Total > 0) {
+            rows.Children.Add(Filters(provider));
+        }
         foreach (DashboardModel model in provider.Models) {
             rows.Children.Add(new Border { Height = 1, Background = Line });
             rows.Children.Add(ModelRow(provider, model));
         }
         if (provider.Total > 0 && provider.Models.Length == 0) {
-            rows.Children.Add(Label("Модели этого подключения на предыдущих страницах.", 13, Muted));
+            rows.Children.Add(Label("Нет моделей для показа. Измените поиск или фильтр.", 13, Muted));
+        }
+        if (provider.Pages > 1) {
+            DashboardView view = provider.View;
+            Button back = ActionButton("Назад", () => send((view with { Page = view.Page - 1 }).Command()));
+            Button next = ActionButton("Далее", () => send((view with { Page = view.Page + 1 }).Command()));
+            back.IsEnabled = view.Page > 0;
+            next.IsEnabled = view.Page + 1 < provider.Pages;
+            rows.Children.Add(new StackPanel {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Spacing = 12,
+                Children = { back, Label($"{view.Page + 1} из {provider.Pages}  ·  моделей {provider.Matches}"), next }
+            });
         }
         return Card(rows);
+    }
+
+    private Control Filters(DashboardProvider provider) {
+        DashboardView view = provider.View;
+        var input = new TextBox {
+            Text = drafts.GetValueOrDefault(provider.Id, view.Query),
+            PlaceholderText = "Название или ID модели",
+            MaxLength = DashboardView.MaxQuery,
+            FontSize = 13,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        Avalonia.Automation.AutomationProperties.SetName(input, $"Поиск моделей · {provider.Name}");
+        input.TextChanged += (_, _) => drafts[provider.Id] = input.Text ?? "";
+        void Search() {
+            string query = (input.Text ?? "").Trim();
+            drafts[provider.Id] = query;
+            send((view with { Query = query, Page = 0 }).Command());
+        }
+        input.KeyDown += (_, args) => {
+            if (args.Key == Avalonia.Input.Key.Enter) {
+                args.Handled = true;
+                Search();
+            }
+        };
+        Button clear = ActionButton("Сбросить", () => {
+            drafts.Remove(provider.Id);
+            input.Text = "";
+            send((view with { Query = "", Filter = "all", Page = 0 }).Command());
+        });
+        var buttons = new StackPanel {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            Children = { ActionButton("Найти", Search), clear }
+        };
+        var controls = new StackPanel { Spacing = 8, Children = { Pair(input, buttons) } };
+        var filters = new WrapPanel { ItemSpacing = 6, LineSpacing = 6 };
+        void Filter(string id, string caption) {
+            var button = ActionButton(caption, () => send((view with { Filter = id, Page = 0 }).Command()));
+            button.Padding = new Thickness(9, 6);
+            if (view.Filter == id) {
+                button.Background = Selected;
+                button.Foreground = Accent;
+            }
+            filters.Children.Add(button);
+        }
+        Filter("all", "Все");
+        Filter("available", "Доступны");
+        Filter("unknown", "Не подтверждены");
+        Filter("unavailable", "Недоступны");
+        controls.Children.Add(filters);
+        if (view.Query.Length > 0 || view.Filter != "all") {
+            controls.Children.Add(Label($"Найдено моделей · {provider.Matches}", 12, Muted));
+        } else {
+            var groups = new WrapPanel { ItemSpacing = 8, LineSpacing = 6 };
+            void Group(string name, int count, bool expanded, DashboardView updated) {
+                if (count > 0) {
+                    Button button = ActionButton($"{(expanded ? "▾" : "▸")} {name} · {count}",
+                        () => send((updated with { Page = 0 }).Command()));
+                    button.Background = DashboardStyle.Canvas;
+                    button.Foreground = Ink;
+                    button.Padding = new Thickness(8, 6);
+                    groups.Children.Add(button);
+                }
+            }
+            Group("Не подтверждены", provider.UnknownCount, view.Unknown, view with { Unknown = !view.Unknown });
+            Group("Недоступны", provider.UnavailableCount, view.Unavailable, view with { Unavailable = !view.Unavailable });
+            if (groups.Children.Count > 0) {
+                controls.Children.Add(groups);
+            }
+        }
+        return controls;
     }
 
     private Control ModelRow(DashboardProvider provider, DashboardModel model) {
@@ -118,12 +198,23 @@ internal sealed class DashboardPanel : StackPanel {
             info.Children.Add(Label(model.Id, 12, Muted));
         }
 
+        if (model.Settings is { } settings) {
+            if (settings.Current.Window is int size) {
+                string window = ModelSettingsPanel.Number(ModelSettings.Effective(size));
+                string limit = settings.Current.Threshold is int count ? ModelSettingsPanel.Number(count) : "авто";
+                info.Children.Add(Label($"Codex · {window}  /  сжатие · {limit}", 12, Muted));
+            }
+            if (model.Available && (settings.Current.Mode == "text" || !settings.CanUseTools)) {
+                info.Children.Add(Label("Только текст", 12, Accent, true));
+            }
+        }
         if (model.AnsweredAt is DateTimeOffset time) {
             info.Children.Add(Label($"Последний ответ · {LocalTime(time)}", 12, model.Verified ? Accent : Muted));
         }
         if (!model.Available) {
             string reason = model.UnavailableReason switch {
                 "capabilities_unknown" => "Возможности модели не подтверждены.",
+                "unsupported_effort" => "AMI не поддерживает заявленные уровни усилия.",
                 "access_denied" => "Доступ к модели закрыт.",
                 "ambiguous_model" => "Провайдер вернул противоречивые данные.",
                 _ => "Модель недоступна. Обновите каталог."
@@ -145,7 +236,8 @@ internal sealed class DashboardPanel : StackPanel {
             Content = "Поиск Exa",
             FontSize = 13,
             IsChecked = model.Search,
-            IsEnabled = model.Token is not null && (model.Available || model.Search),
+            IsEnabled = model.Token is not null && (model.Search || model.Available &&
+                model.Settings is { CanUseTools: true, Current.Mode: not "text" }),
             VerticalAlignment = VerticalAlignment.Center
         };
         Avalonia.Automation.AutomationProperties.SetName(search, $"Поиск Exa · {provider.Name} · {model.Id}");
@@ -157,34 +249,41 @@ internal sealed class DashboardPanel : StackPanel {
                 send($"exa-{action}-{model.Token}");
             }
         };
-        if (!model.Available || model.ProbeEffort is null || model.Token is null) {
-            return Pair(info, search);
-        }
-
-        Button check = ActionButton("Проверить доступ", () => confirm(provider, model));
-        Avalonia.Automation.AutomationProperties.SetName(check, $"Проверить доступ · {provider.Name} · {model.Id}");
         var actions = new StackPanel {
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Children = { check, search }
+            Spacing = 4
         };
+        if (model.Available && model.ProbeEffort is not null && model.Token is not null) {
+            Button check = ActionButton(model.Probe is null ? "Проверить доступ" : "Результат проверки",
+                () => confirm(provider, model));
+            Avalonia.Automation.AutomationProperties.SetName(check, $"Проверить доступ · {provider.Name} · {model.Id}");
+            actions.Children.Add(check);
+        }
+        if (model.Settings is not null && model.Token is not null) {
+            Button edit = ActionButton("Настроить модель", () => configure(provider, model));
+            Avalonia.Automation.AutomationProperties.SetName(edit, $"Настроить модель · {provider.Name} · {model.Id}");
+            actions.Children.Add(edit);
+        }
+        actions.Children.Add(search);
         return Pair(info, actions);
     }
 
-    private static string LocalTime(DateTimeOffset value) => value.ToLocalTime().ToString("dd.MM.yyyy · HH:mm:ss");
+    internal static string LocalTime(DateTimeOffset value) => value.ToLocalTime().ToString("dd.MM.yyyy · HH:mm:ss");
 
-    private static string Problem(DashboardModel model, bool keyRejected) {
+    internal static string Problem(DashboardModel model, bool keyRejected) {
         return model.Error switch {
             "provider_limit" when model.RetryAt is DateTimeOffset time =>
                 $"Провайдер ограничил запросы. Повтор возможен с {LocalTime(time)}.",
-            "provider_limit" => "Провайдер ограничил запросы. Срок неизвестен. Повторите позже в чате.",
+            "provider_limit" => "Провайдер ограничил запросы. Срок неизвестен. Повторите позже.",
             "busy" => "Очередь AMI заполнена. Дождитесь завершения других запросов.",
             "provider_auth" when keyRejected => "Провайдер отклонил ключ подключения.",
             "provider_auth" => "После отказа ключа доступ к этой модели ещё не подтверждён.",
             "provider_access" => "Проверьте права доступа к модели.",
-            "timeout" => "Время ожидания истекло. Повторите запрос в чате.",
+            "timeout" => "Время ожидания истекло. Повторите запрос позже.",
             "cancelled" => "Запрос отменён.",
-            "incomplete" => "Ответ прерван. Проверьте последнее сообщение в чате.",
+            "incomplete" => "Ответ не завершён.",
+            "provider_not_configured" => "Подключение изменилось. Обновите каталог.",
             "provider_request" => "Проверьте историю и параметры запроса.",
             _ => "Не удалось получить ответ. Проверьте связь и повторите запрос."
         };

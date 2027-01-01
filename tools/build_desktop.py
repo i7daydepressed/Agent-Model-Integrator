@@ -13,14 +13,14 @@ from xml.parsers.expat import ExpatError
 
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP_ID = "local.ami.desktop"
-BUNDLE_VERSION = "25.3"
+BUNDLE_VERSION = "25.3.3"
 
 
 def publish(project, output, *, local_keychain=False):
     subprocess.run([
         "dotnet", "publish", project, "-c", "Release", "-r", "osx-arm64",
         f"-p:AmiLocalKeychain={str(local_keychain).lower()}",
-        "-p:InformationalVersion=0.2.0-dev.025.3", "-p:IncludeSourceRevisionInInformationalVersion=false",
+        "-p:InformationalVersion=0.2.0-dev.025.3.3", "-p:IncludeSourceRevisionInInformationalVersion=false",
         "--self-contained", "true", "--nologo", "-p:DebugType=None", "-p:PublishSingleFile=true", "-o", output,
     ], cwd=ROOT, check=True)
 

@@ -36,6 +36,11 @@ internal sealed class ManagedConnection : IDisposable {
 
     public byte[] CodexCatalog() => adapter.Build(Catalog.ListModels(), compactAt);
 
+    internal DashboardSettings? DescribeSettings(CatalogModel entry) {
+        int? threshold = adapter.Threshold(entry, compactAt);
+        return Catalog.DescribeSettings(entry, threshold);
+    }
+
     public SelectionResult Select(JsonObject request, string alias) {
         lock (Registry.Gate) {
             if (!Configured) {
@@ -54,7 +59,7 @@ internal sealed class ManagedConnection : IDisposable {
             SelectedRoute? current = Catalog.Resolve(route.Selection).Route;
             if (current is null || current.Revision != route.Revision ||
                 current.Model.CacheConvention != route.Model.CacheConvention ||
-                current.Model.SupportsTools != route.Model.SupportsTools) {
+                current.Model.SupportsTools != route.Model.SupportsTools || current.Model.TextOnly != route.Model.TextOnly) {
                 return null;
             }
             string? key = Registry.ReadKey(route.Selection.ProviderId, route.Revision);
