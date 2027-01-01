@@ -23,7 +23,7 @@ from check_service import ALIAS, MODEL, request, require
 
 
 PROVIDER_FIELDS = {"id", "name", "status", "refreshedAt", "deferred", "keyRejected", "models", "total",
-                   "view", "pages", "matches", "unknownCount", "unavailableCount"}
+                   "view", "pages", "matches", "unknownCount", "unavailableCount", "batchToken"}
 MODEL_FIELDS = {"id", "name", "available", "verified", "answeredAt", "error", "retryAt", "search", "token",
                 "suspended", "unavailableReason", "probeEffort", "probe", "settings"}
 
@@ -153,7 +153,7 @@ def cards(data, provider_id):
 
 def page_content(data):
     # токен относится к показанной странице и обновляется при перелистывании
-    providers = [dict(provider, models=[{key: value for key, value in row.items() if key != "token"}
+    providers = [dict(provider, batchToken=None, models=[{key: value for key, value in row.items() if key != "token"}
                                        for row in provider["models"]]) for provider in data["providers"]]
     return dict(data, providers=providers)
 
@@ -834,12 +834,91 @@ def model_settings(dll, root):
     print("PASS  настройка окна и порога, отдельный ID, режимы, сброс, перезапуск и замена ключа")
 
 
+def publication(dll, root):
+    state = root / "publication"
+    state.mkdir(mode=0o700)
+    user = "user-" + uuid.uuid4().hex
+    config = dict(Name="Demo", Address="https://third.example/v1/", ManualModel=None)
+    binding = state / "connections.json"
+    binding.write_text(json.dumps({user: dict(Revision=str(uuid.uuid4()), Grants=[], Custom=config)}))
+    binding.chmod(0o600)
+    private = "local-owner-only"
+    model = "demo-000"
+
+    def batch(data, enabled, outcome="ok"):
+        return control.command(("batch-on-" if enabled else "batch-off-") + entry(data, user)["batchToken"], outcome)
+
+    def save(data, **values):
+        row = card(data, user, model)
+        value = dict(row["settings"]["current"], **values)
+        return control.command("model-" + row["token"] + "-" + json.dumps(value))
+
+    def menu():
+        models = service.catalog()["models"]
+        require(private not in str(models), "Заметка в меню клиента")
+        return {row["slug"] for row in models if row["display_name"].startswith("Demo · ")}
+
+    with check_sber.providers() as (cloud, sber), check_sber.providers() as (third, other):
+        third.key = "fixture-custom-one"
+        third.models = tuple(f"demo-{n:03d}" for n in range(131))
+        third.reply[model] = "67"
+        third.expected_model = model
+        third.excluded = private
+        with check_catalog.catalog_service(dll, state, cloud, sber, "studio", third=third) as service:
+            control = Control(service, cloud, sber, third)
+            initial = control.command()
+            current = card(initial, user, model)["settings"]["current"]
+            require(not current["enabled"] and current["mode"] == "tools" and not menu(), "Начальный выбор")
+            other_models = service.catalog()["models"]
+            found = control.view(provider=user, query="demo-00")
+            batch(initial, True, "stale")
+            page = batch(found, True)
+            require(len(menu()) == 10, "Включение только найденных по всем страницам")
+            page = batch(control.view(provider=user), True)
+            require(len(menu()) == 131 and entry(page, user)["pages"] == 27, "Выбор 131 модели")
+            file = state / "model-settings.json"
+            file.chmod(0o644)
+            try:
+                batch(page, False, "failed")
+                require(len(menu()) == 131, "Частичная запись при ошибке")
+            finally:
+                file.chmod(0o600)
+            page = batch(control.command(), False)
+            require(not menu() and service.catalog()["models"] == other_models, "Затронут соседний провайдер")
+            page = save(page, enabled=True, note=private, window=8192, threshold=5000)
+            slug, = menu()
+            page = control.toggle(card(page, user, model), True)
+            require(card(page, user, model)["search"], "Нет разрешения Exa")
+            page = save(page, applications=[])
+            require(not menu() and card(page, user, model)["suspended"], "Доступ без получателей")
+            check_sber.rejected(service, third, check_sber.payload(third, slug, stream=False), 400, "unsupported_model")
+            page = batch(control.view(provider=user, withNotes=True), False)
+            page = batch(page, True)
+            require(not menu() and entry(page, user)["matches"] == 1, "Список клиентов потерян")
+            page = save(page, applications=["codex"])
+            require(menu() == {slug} and not card(page, user, model)["suspended"], "Возврат выбранного клиента")
+            page = control.view(provider=user, query="OWNER-ONLY", withNotes=True, filter="enabled")
+            require(list(cards(page, user)) == [model], "Поиск по заметке вместе с фильтрами")
+            with request(service.port, service.route + "/catalog") as result:
+                require(private not in result.read().decode(), "Заметка в каталоге")
+            check_sber.call(service, third, model, slug)
+        with check_catalog.catalog_service(dll, state, cloud, sber, "studio", third=third) as service:
+            control = Control(service, cloud, sber, third)
+            page = control.view(provider=user, withNotes=True)
+            current = card(page, user, model)["settings"]["current"]
+            require(menu() == {slug} and current["threshold"] == 5000 and current["note"] == private, "Перезапуск")
+            page = save(page, note="")
+            require(entry(page, user)["matches"] == 0 and menu() == {slug}, "Очистка заметки")
+    print("PASS  131 модель, фильтры, общий и адресный выбор, отзыв, отказ записи, заметка и перезапуск")
+
+
 def run(dll):
     with tempfile.TemporaryDirectory(prefix="ami-dashboard-") as folder:
         root = Path(folder).resolve()
         access_checks(dll, root)
         probe_session(dll, root)
         model_settings(dll, root)
+        publication(dll, root)
         model_commands(dll, root)
         regular(dll, root)
         cancel_reload(dll, root)

@@ -75,17 +75,19 @@ internal static class DashboardTests {
             await UntilAsync(() => Boxes(window).Length == 5);
             await CheckAboutAsync(window, service, () => checks);
             await UntilAsync(() => Boxes(window).Length == 5);
-            Require(Boxes(window).Count(box => box.IsEnabled) == 3, "доступные строки");
-            Require(Boxes(window).All(box => box.IsChecked == false), "исходные права");
+            Require(Boxes(window).Count(box => box.IsChecked == true) == 4, "исходная выдача");
+            Button[] Exa(string caption) => window.GetVisualDescendants().OfType<Button>()
+                .Where(button => button.Content as string == caption).ToArray();
+            Require(Exa("Разрешить Exa").Length == 3 && Exa("Отозвать Exa").Length == 0, "исходные права");
             DateTimeOffset? loaded = service.Status.Dashboard!.Providers.First(p => p.Id == "cloudru").RefreshedAt;
             Button refresh = window.GetVisualDescendants().OfType<Button>().Single(button =>
                 button.Content is "Обновить каталог");
             Click(refresh);
             await UntilAsync(() => refresh.IsEnabled &&
                 service.Status.Dashboard!.Providers.First(p => p.Id == "cloudru").RefreshedAt > loaded);
-            Click(Boxes(window)[0]);
-            await UntilAsync(() => Boxes(window)[0].IsChecked == true);
-            Require(Boxes(window).Skip(1).All(box => box.IsChecked == false), "изолированное право");
+            Click(Exa("Разрешить Exa")[0]);
+            await UntilAsync(() => Exa("Отозвать Exa").Length == 1);
+            Require(Exa("Разрешить Exa").Length == 2, "изолированное право");
             Button[] Checks() => window.GetVisualDescendants().OfType<Button>()
                 .Where(button => button.Content is "Проверить доступ").ToArray();
             Button Action(string name) => window.GetVisualDescendants().OfType<Button>()
@@ -95,7 +97,7 @@ internal static class DashboardTests {
             Click(Edit());
             await UntilAsync(() => Has(window, "Настройки модели"));
             TextBox[] fields = window.GetVisualDescendants().OfType<TextBox>().ToArray();
-            Require(fields.Length == 2 && fields[0].Text == "1000000" && fields[1].Text == "258000", "исходное окно");
+            Require(fields.Length == 3 && fields[0].Text == "1000000" && fields[1].Text == "258000", "исходное окно");
             fields[0].Text = "200000";
             await UntilAsync(() => !Action("Сохранить").IsEnabled);
             fields[1].Text = "150000";
@@ -105,7 +107,7 @@ internal static class DashboardTests {
             await UntilAsync(() => Boxes(window).Length == 5);
             Click(Edit());
             await UntilAsync(() => Has(window, "950 000"));
-            window.GetVisualDescendants().OfType<TextBox>().Last().Text = "154000";
+            window.GetVisualDescendants().OfType<TextBox>().ElementAt(1).Text = "154000";
             Click(Action("Сохранить"));
             await UntilAsync(() => Boxes(window).Length == 5 && Has(window, "154 000"));
             Click(Edit());
@@ -113,13 +115,33 @@ internal static class DashboardTests {
             Click(Action("Вернуть исходные"));
             await UntilAsync(() => Boxes(window).Length == 5 && !Has(window, "154 000"));
             Click(Edit(4));
-            await UntilAsync(() => Has(window, "Провайдер не описал"));
-            ComboBox choice = window.GetVisualDescendants().OfType<ComboBox>().Single();
-            Require(choice.SelectedIndex == 0 && choice.IsEnabled, "исходный режим новой модели");
+            await UntilAsync(() => Has(window, "Личная заметка"));
+            CheckBox Option(string text) => window.GetVisualDescendants().OfType<CheckBox>()
+                .Single(box => box.Content as string == text);
+            var tools = Option("Вызовы инструментов");
+            Require(tools.IsChecked == true && tools.IsEnabled, "исходный режим новой модели");
+            tools.IsChecked = false;
+            Option("Предоставлять приложениям").IsChecked = true;
+            window.GetVisualDescendants().OfType<TextBox>().Last().Text = "личная метка";
             Capture(window, "model-mode");
             Click(Action("Сохранить"));
             await UntilAsync(() => Checks().Length == 5 && Boxes(window).Length == 5);
-            Require(!Boxes(window)[4].IsEnabled, "нет поиска в текстовом режиме");
+            Require(Boxes(window)[4].IsChecked == true && Exa("Разрешить Exa").Length == 2, "нет поиска в текстовом режиме");
+            Button Last(string title) => window.GetVisualDescendants().OfType<Button>().Last(b => b.Content as string == title);
+            Click(Edit(4));
+            await UntilAsync(() => Has(window, "Личная заметка"));
+            Require(Option("Вызовы инструментов").IsChecked == false, "сохраненный ручной режим");
+            Option("Codex").IsChecked = false;
+            Click(Action("Сохранить"));
+            await UntilAsync(() => Boxes(window).Length == 5 && Has(window, "Выберите приложение"));
+            Click(Last("С заметками"));
+            await UntilAsync(() => Boxes(window).Length == 2 && Has(window, "Есть личная заметка"));
+            Click(Last("Снять все"));
+            await UntilAsync(() => Boxes(window).Last().IsChecked == false);
+            Click(Last("Выбрать все"));
+            await UntilAsync(() => Boxes(window).Last().IsChecked == true && Has(window, "Выберите приложение"));
+            Click(Last("Сбросить"));
+            await UntilAsync(() => Boxes(window).Length == 5);
             Click(Edit(4));
             await UntilAsync(() => Has(window, "Вернуть исходные"));
             Click(Action("Вернуть исходные"));
@@ -148,8 +170,10 @@ internal static class DashboardTests {
             await UntilAsync(() => Has(window, "Модель ответила") && Has(window, "53"));
             Click(Action("К списку моделей"));
             await UntilAsync(() => Boxes(window).Length == 5);
-            Require(Boxes(window)[0].IsChecked == true && Boxes(window)[2].IsChecked == false,
+            Require(service.Status.Dashboard!.Providers.SelectMany(p => p.Models).Single(row => row.Search)
+                == service.Status.Dashboard.Providers.First(p => p.Id == "cloudru").Models[0],
                 "проверка не меняет разрешения");
+
             Require(service.Status.Dashboard!.Providers.Single(p => p.Id == "sber")
                 .Models.Single(row => row.Verified).Id == "GigaChat-4-37B-A4B", "проверили другую модель");
             await StepAsync("first");
@@ -198,8 +222,12 @@ internal static class DashboardTests {
             await UntilAsync(() => Boxes(window).Length == 4);
             Click(Toggle());
             await UntilAsync(() => Boxes(window).Length == 5);
-            Click(Boxes(window)[0]);
-            await UntilAsync(() => Boxes(window)[0].IsChecked == false && Boxes(window)[0].IsEnabled);
+            Click(Exa("Отозвать Exa").Single());
+            await UntilAsync(() => Exa("Отозвать Exa").Length == 0 && Exa("Разрешить Exa").Length == 3);
+            Click(Boxes(window)[2]);
+            await UntilAsync(() => Boxes(window)[2].IsChecked == false);
+            Click(Boxes(window)[2]);
+            await UntilAsync(() => Boxes(window)[2].IsChecked == true);
             Button profileTab = window.GetVisualDescendants().OfType<Button>().Single(button =>
                 button.GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text == "Профили Codex"));
             Click(profileTab);
@@ -295,7 +323,7 @@ internal static class DashboardTests {
             Require(!Has(editor, "fixture-"), "ключ в подтверждении");
         }
         Capture(editor, "keys");
-        Click(Find(editor, "Заменить"));
+        Click(Find(editor, "Заменить ключ"));
         var field = editor.GetVisualDescendants().OfType<TextBox>().Single();
         Require(!field.IsUndoEnabled && field.PasswordChar != default, "незащищенное поле");
         Capture(editor, "key-edit");
@@ -321,9 +349,9 @@ internal static class DashboardTests {
         var closed = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
         editor.Closed += (_, _) => closed.TrySetResult(TimeProvider.System.GetElapsedTime(started));
         for (int index = 0; index < 2; index++) {
-            Click(Find(editor, "Удалить", index));
+            Click(Find(editor, "Удалить ключ", index));
             Click(Find(editor, "Отмена"));
-            Click(Find(editor, "Заменить", index));
+            Click(Find(editor, "Заменить ключ", index));
             var field = editor.GetVisualDescendants().OfType<TextBox>().Single();
             field.Text = "bad input";
             Click(Find(editor, "Заменить ключ"));
@@ -335,27 +363,27 @@ internal static class DashboardTests {
                 Require(Has(editor, "Не удалось заменить ключ") && !Has(editor, "fixture-") &&
                     string.IsNullOrEmpty(field.Text), "ошибка связки и очистка поля");
                 Capture(editor, "key-error");
-                Click(Find(editor, "Заменить", index));
+                Click(Find(editor, "Заменить ключ", index));
                 field = editor.GetVisualDescendants().OfType<TextBox>().Single();
                 field.Text = "fixture-replacement";
                 Click(Find(editor, "Заменить ключ"));
             }
             await UntilAsync(() => Has(editor, "Ключ сохранён"));
             Require(string.IsNullOrEmpty(field.Text), "ввод остался после сохранения");
-            Click(Find(editor, "Удалить", index));
+            Click(Find(editor, "Удалить ключ", index));
             Click(Find(editor, "Удалить ключ"));
             await UntilAsync(() => Has(editor, "Ключ удалён") && Has(editor, "Нет ключа"));
-            Click(Find(editor, "Добавить"));
+            Click(Find(editor, "Добавить ключ"));
             field = editor.GetVisualDescendants().OfType<TextBox>().Single();
             field.Text = index == 0 ? "fixture-cloudru" : "fixture-sber";
             Click(Find(editor, "Добавить ключ"));
             await UntilAsync(() => Has(editor, "Ключ сохранён") && !Has(editor, "Нет ключа"));
         }
-        await CheckCustomAsync(editor);
+        await CheckCustomAsync(editor, service);
         if (CheckTimeout) {
             window.Title = "AMI · Идёт автоматическая проверка";
             editor.Title = "Ключи · Проверка AMI · Окно закроется само через 2 минуты";
-            Click(Find(editor, "Заменить"));
+            Click(Find(editor, "Заменить ключ"));
             var draft = editor.GetVisualDescendants().OfType<TextBox>().Single();
             draft.Text = "fixture-unsaved";
             // измеряем момент закрытия, таймер проверки может проснуться позже своего срока
@@ -372,7 +400,7 @@ internal static class DashboardTests {
         Require(await service.RequestAsync("dashboard") && service.Status.Configured == true, "служба после закрытия");
     }
 
-    private static async Task CheckCustomAsync(KeyWindow editor) {
+    private static async Task CheckCustomAsync(KeyWindow editor, ServiceClient service) {
         TextBox[] Inputs() => editor.GetVisualDescendants().OfType<TextBox>().ToArray();
         void Confirm(string host, string? model = null) {
             var fields = Inputs();
@@ -409,6 +437,14 @@ internal static class DashboardTests {
         Click(Find(editor, "Добавить провайдера"));
         Confirm("third");
         await SaveAsync("custom", "fixture-custom-one");
+        Capture(editor, "all-providers");
+        Require(await service.RequestAsync("dashboard"), "появление нового провайдера");
+        var provider = service.Status.Dashboard!.Providers.Single(item => item.Id.StartsWith("user-", StringComparison.Ordinal));
+        var model = provider.Models.Single();
+        Require(model.Settings!.Current.Enabled == false, "новое подключение требует выбора");
+        Require(await service.RequestAsync((model.Settings.Current with { Enabled = true }).Command(model.Token!)),
+            "публикация выбранной модели");
+        await StepAsync("custom-on");
         Click(Find(editor, "Изменить подключение"));
         Confirm("other");
         Click(Find(editor, "Сохранить подключение"));
@@ -433,7 +469,7 @@ internal static class DashboardTests {
     }
 
     private static CheckBox[] Boxes(Window window) {
-        return window.GetVisualDescendants().OfType<CheckBox>().ToArray();
+        return window.GetVisualDescendants().OfType<CheckBox>().Where(box => box.Content is "Включена").ToArray();
     }
 
     private static void Click(Button button) {

@@ -12,9 +12,12 @@ internal sealed class ModelSettingsPanel : StackPanel {
     private readonly TextBox window;
     private readonly TextBox threshold;
     private readonly DashboardSettings settings;
-    private readonly ComboBox mode = new() {
-        ItemsSource = new[] { "Только текст", "Текст и вызовы функций" },
-        HorizontalAlignment = HorizontalAlignment.Stretch
+    private readonly CheckBox enabled = new() { Content = "Предоставлять приложениям" };
+    private readonly CheckBox tools = new() { Content = "Вызовы инструментов" };
+    private readonly Dictionary<string, CheckBox> clients = new(StringComparer.Ordinal);
+    private readonly TextBox note = new() {
+        MaxLength = ModelSettings.MaxNote, AcceptsReturn = true, MinHeight = 60, MaxHeight = 110,
+        TextWrapping = Avalonia.Media.TextWrapping.Wrap, PlaceholderText = "Только для вас, на этом устройстве"
     };
     private readonly Button apply;
 
@@ -28,20 +31,24 @@ internal sealed class ModelSettingsPanel : StackPanel {
         if (model.Id != model.Name) {
             fields.Children.Add(Label(model.Id, 12, Muted));
         }
-        if (settings.NeedsMode) {
-            fields.Children.Add(Label("Провайдер не описал все возможности. Сохраните режим, чтобы добавить модель в Codex.", 13, Muted));
-            mode.SelectedIndex = settings.Current.Mode == "tools" ? 1 : 0;
-            mode.IsEnabled = settings.CanUseTools && !model.Search;
-            if (model.Search) {
-                fields.Children.Add(Label("Чтобы отключить функции или вернуть исходный режим, " +
-                    "сначала снимите галочку «Поиск Exa» у этой модели.", 13, Warning));
-            }
-            fields.Children.Add(mode);
-            fields.Children.Add(Label("Включайте функции только при поддержке со стороны API. " +
-                "Для переписки без инструментов начните новый текстовый чат.", 13, Muted));
+        enabled.IsChecked = settings.Current.Enabled;
+        var recipients = new WrapPanel { ItemSpacing = 18, LineSpacing = 4, Children = { enabled } };
+        foreach (var client in DashboardApplication.Registered) {
+            var box = new CheckBox { Content = client.Name, IsChecked = settings.Current.Includes(client.Id) };
+            clients.Add(client.Id, box);
+            recipients.Children.Add(box);
+        }
+        fields.Children.Add(recipients);
+        fields.Children.Add(Label("Общий выключатель скрывает модель во всех приложениях и сохраняет выбор получателей.", 13, Muted));
+        tools.IsChecked = settings.CanUseTools && settings.Current.Mode != "text";
+        tools.IsEnabled = settings.CanUseTools && !model.Search;
+        fields.Children.Add(tools);
+        if (!settings.CanUseTools) {
+            fields.Children.Add(Label("Только текст. Инструменты недоступны для этой модели.", 13, Muted));
+        } else if (model.Search) {
+            fields.Children.Add(Label("Чтобы отключить инструменты, сначала отзовите разрешение Exa в списке моделей.", 13, Muted));
         } else {
-            fields.Children.Add(Label(settings.CanUseTools ? "Текст и вызовы функций" :
-                "Только текст. Инструменты и вложения недоступны.", 13, Accent, true));
+            fields.Children.Add(Label("Если API отклоняет вызовы функций, снимите галочку и начните текстовый чат.", 13, Muted));
         }
         window = Field("Размер окна", settings.Current.Window, "Не указан");
         threshold = Field("Порог сжатия", settings.Current.Threshold, "Выбирает Codex");
@@ -54,6 +61,9 @@ internal sealed class ModelSettingsPanel : StackPanel {
         fields.Children.Add(preview);
         fields.Children.Add(Label("Оставьте порог пустым, чтобы передать выбор Codex. " +
             "Изменение окна не увеличивает лимит у провайдера.", 13, Muted));
+        note.Text = settings.Current.Note;
+        Avalonia.Automation.AutomationProperties.SetName(note, "Личная заметка");
+        fields.Children.Add(Input("Личная заметка · до 512 символов", note));
         apply = ActionButton("Сохранить", () => {
             if (Read() is ModelSettings value) {
                 send(value.Command(token));
@@ -66,7 +76,9 @@ internal sealed class ModelSettingsPanel : StackPanel {
         actions.Children.Add(ActionButton("Отмена", cancel));
         if (settings.Custom) {
             Button reset = ActionButton("Вернуть исходные", () => send("model-" + token + "-reset"));
-            reset.IsEnabled = !model.Search || !settings.NeedsMode;
+            reset.IsEnabled = !model.Search;
+            fields.Children.Add(Label(model.Search ? "Перед сбросом отзовите разрешение Exa." :
+                "«Вернуть исходные» сбросит выбор приложений, режим, контекст и личную заметку.", 13, Muted));
             actions.Children.Add(reset);
         }
         fields.Children.Add(actions);
@@ -75,6 +87,7 @@ internal sealed class ModelSettingsPanel : StackPanel {
             "Чтобы Codex перечитал каталог, перезапустите его после сохранения.", 13, Muted));
         window.TextChanged += (_, _) => UpdatePreview();
         threshold.TextChanged += (_, _) => UpdatePreview();
+        note.TextChanged += (_, _) => UpdatePreview();
         UpdatePreview();
     }
 
@@ -106,9 +119,12 @@ internal sealed class ModelSettingsPanel : StackPanel {
     private ModelSettings? Read() {
         int? size = Parse(window);
         int? limit = Parse(threshold);
-        string choice = settings.NeedsMode ? mode.SelectedIndex == 1 ? "tools" : "text" : "default";
-        var value = new ModelSettings(size, limit, choice);
-        if (settings.Maximum is int maximum && (size is null || size > maximum)) {
+        string choice = tools.IsChecked == true ? settings.NeedsMode ? "tools" : "default" : "text";
+        string[] selected = clients.Where(client => client.Value.IsChecked == true).Select(client => client.Key).ToArray();
+        var value = new ModelSettings(size, limit, choice, enabled.IsChecked == true, selected, note.Text ?? "");
+        if (value.Note.Length > ModelSettings.MaxNote || value.Note.Contains('\0')) {
+            preview.Text = "Проверьте текст заметки.";
+        } else if (settings.Maximum is int maximum && (size is null || size > maximum)) {
             preview.Text = $"Введите размер окна до {Number(maximum)} токенов.";
         } else if (size is null && limit.HasValue) {
             preview.Text = "Чтобы задать порог, укажите размер окна.";

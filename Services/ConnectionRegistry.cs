@@ -227,30 +227,44 @@ internal sealed class ConnectionRegistry {
         }
     }
 
-    internal void SaveSettings(ModelIdentity model, Guid revision, ModelSettings? settings, bool enabled) {
+    // сначала записываем всю выборку одним файлом, затем применяем ее в памяти
+    internal void SaveSettings(
+        string providerId,
+        Guid revision,
+        IReadOnlyDictionary<ModelIdentity, (ModelSettings? Value, bool Available)> updates) {
         lock (Gate) {
-            if (Revision(model.ProviderId) != revision || !catalogs.TryGetValue(model.ProviderId, out var known) ||
-                stale.Contains(model.ProviderId) || locked.Contains(model.ProviderId) ||
-                settings is not null && !settings.IsValid()) {
+            if (Revision(providerId) != revision || !catalogs.TryGetValue(providerId, out var known) ||
+                stale.Contains(providerId) || locked.Contains(providerId)) {
                 throw new InvalidOperationException();
             }
             var next = preferences.Values.Where(item => item.Revision == Revision(item.Identity.ProviderId))
                 .ToDictionary(item => item.Identity);
-            if (settings is null) {
-                next.Remove(model);
-            } else {
-                next[model] = new ModelOverride(model, revision, settings);
+            foreach (var (model, change) in updates) {
+                if (model.ProviderId != providerId || change.Value is not null && !change.Value.IsValid()) {
+                    throw new InvalidOperationException();
+                }
+                if (change.Value is null) {
+                    next.Remove(model);
+                } else {
+                    next[model] = new ModelOverride(model, revision, change.Value);
+                }
             }
             store.SaveModels(next.Values);
-            preferences = next;
-            if (enabled) {
-                known.Add(model.ModelId);
-            } else {
-                known.Remove(model.ModelId);
+            foreach (var (model, change) in updates) {
+                if (change.Available) {
+                    known.Add(model.ModelId);
+                } else {
+                    known.Remove(model.ModelId);
+                }
+                // изменение заметки и списка клиентов сохраняет последнюю проверку
+                ModelSettings? old = Settings(model);
+                if ((old?.Mode ?? "default") != (change.Value?.Mode ?? "default") || !change.Available) {
+                    checks.Remove(model);
+                    activity.Remove(model);
+                    verified.Remove(model);
+                }
             }
-            checks.Remove(model);
-            activity.Remove(model);
-            verified.Remove(model);
+            preferences = next;
         }
     }
 
@@ -356,7 +370,8 @@ internal sealed class ConnectionRegistry {
 
     public Guid? SearchGrant(ModelIdentity model) {
         lock (Gate) {
-            if (suspended.Contains(model) || !Available(model) || !Configured(model.ProviderId)) {
+            if (suspended.Contains(model) || !Available(model) || !Configured(model.ProviderId) ||
+                Settings(model) is { } settings && (!settings.Enabled || !settings.Includes(DashboardApplication.Codex))) {
                 return null;
             }
             return bindings[model.ProviderId].Grants.SingleOrDefault(grant =>

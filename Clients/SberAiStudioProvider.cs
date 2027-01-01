@@ -26,7 +26,7 @@ internal sealed class SberAiStudioProvider : IModelProvider {
             throw new InvalidDataException();
         }
         Window = new RequestWindow(25, TimeSpan.FromMinutes(1), time, wait);
-        var endpoint = new Uri("https://api.aistudio.giga.chat/v1/");
+        var endpoint = new Uri(KeyProviderConfig.StudioAddress);
         transport = client ?? new ChatCompletionsProvider(Id, DisplayName, endpoint, 1, 1);
     }
 

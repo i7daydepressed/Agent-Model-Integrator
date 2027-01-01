@@ -93,6 +93,33 @@ internal sealed class ModelCatalogService : IDisposable {
         return ListProviders().SelectMany(provider => provider.Models).ToArray();
     }
 
+    // адаптер задает получателя, запрос пользователя не может его подменить
+    internal IReadOnlyList<CatalogModel> ListFor(string applicationId) {
+        lock (registry.Gate) {
+            return ListModels().Where(row => Published(row.Identity, applicationId)).ToArray();
+        }
+    }
+
+    internal bool Published(ModelIdentity identity, string applicationId) {
+        ModelSettings? settings = registry.Settings(identity);
+        return settings is null
+            ? !KeyProviderConfig.IsCustom(identity.ProviderId) && applicationId == DashboardApplication.Codex
+            : settings.Enabled && settings.Includes(applicationId);
+    }
+
+    internal SelectionResult ResolveFor(ModelSelection selection, string applicationId) {
+        lock (registry.Gate) {
+            SelectionResult result = Resolve(selection);
+            if (result.Route is not SelectedRoute route) {
+                return result;
+            }
+            var identity = new ModelIdentity(selection.ProviderId, selection.ModelId);
+            return Published(identity, applicationId)
+                ? SelectionResult.Accept(route with { ApplicationId = applicationId })
+                : SelectionResult.Reject(SelectionError.Unavailable);
+        }
+    }
+
     private ProviderCatalog Describe(IModelProvider provider) {
         if (registry.Revision(provider.Id) is not Guid revision) {
             return new(provider.Id, provider.DisplayName, CatalogStatus.NoKey, []);
@@ -157,7 +184,7 @@ internal sealed class ModelCatalogService : IDisposable {
             return false;
         }
         return source.UnavailableReason switch {
-            null => settings.Mode == "default",
+            null => settings.Mode is "default" or "text" || settings.Mode == "tools" && source.SupportsTools && !source.TextOnly,
             "capabilities_unknown" => settings.Mode == "text" ||
                 settings.Mode == "tools" && source.MayEnableTools,
             _ => false
@@ -173,7 +200,7 @@ internal sealed class ModelCatalogService : IDisposable {
             CompactAt = settings.Threshold,
             CustomSettings = true,
             TextOnly = source.TextOnly || settings.Mode == "text",
-            SupportsTools = settings.Mode == "tools" || settings.Mode == "default" && source.SupportsTools,
+            SupportsTools = !source.TextOnly && (settings.Mode == "tools" || settings.Mode == "default" && source.SupportsTools),
             UnavailableReason = null
         };
     }
@@ -184,30 +211,49 @@ internal sealed class ModelCatalogService : IDisposable {
                 return null;
             }
             ProviderModel source = snapshots[entry.Identity.ProviderId].Models[entry.Identity.ModelId];
-            bool unknown = source.UnavailableReason == "capabilities_unknown";
             ProviderModel model = entry.Model;
-            string mode = unknown ? model.SupportsTools && model.CustomSettings ? "tools" : "text" : "default";
-            var current = new ModelSettings(model.ContextWindow, threshold, mode);
-            return new DashboardSettings(current, source.ContextWindow, registry.Settings(entry.Identity) is not null,
-                unknown, unknown ? source.MayEnableTools : source.SupportsTools);
+            bool unknown = source.UnavailableReason == "capabilities_unknown";
+            bool tools = !source.TextOnly && (unknown ? source.MayEnableTools : source.SupportsTools);
+            ModelSettings? saved = registry.Settings(entry.Identity);
+            bool enabled = saved?.Enabled ?? (!KeyProviderConfig.IsCustom(entry.Identity.ProviderId) && !unknown);
+            string mode = unknown ? tools ? "tools" : "text" : "default";
+            if (saved is not null && (saved.Mode == "text" || Accepts(source, saved))) {
+                mode = saved.Mode;
+            }
+            var current = new ModelSettings(model.ContextWindow, threshold, mode, enabled,
+                saved?.Applications, saved?.Note ?? "");
+            return new DashboardSettings(current, source.ContextWindow, saved is not null, unknown, tools);
         }
     }
 
     internal bool Configure(ModelIdentity identity, ModelSettings? settings) {
+        return ConfigureAll(identity.ProviderId, new Dictionary<ModelIdentity, ModelSettings?> { [identity] = settings });
+    }
+
+    internal bool ConfigureAll(string providerId, IReadOnlyDictionary<ModelIdentity, ModelSettings?> changes) {
         lock (registry.Gate) {
-            if (!snapshots.TryGetValue(identity.ProviderId, out ProviderSnapshot? snapshot) ||
-                snapshot.Status != CatalogStatus.Ready || registry.Revision(identity.ProviderId) != snapshot.Revision ||
-                !snapshot.Models.TryGetValue(identity.ModelId, out ProviderModel? source) ||
-                source.UnavailableReason is not (null or "capabilities_unknown") ||
-                settings is not null && !Accepts(source, settings)) {
+            if (!snapshots.TryGetValue(providerId, out ProviderSnapshot? snapshot) ||
+                snapshot.Status != CatalogStatus.Ready || registry.Revision(providerId) != snapshot.Revision) {
                 return false;
             }
-            ProviderModel model = Apply(source, settings);
-            if ((!model.SupportsTools || model.TextOnly || model.UnavailableReason is not null) && registry.HasSavedSearch(identity)) {
-                return false;
+            var updates = new Dictionary<ModelIdentity, (ModelSettings? Value, bool Available)>();
+            foreach (var (identity, settings) in changes) {
+                if (identity.ProviderId != providerId || !snapshot.Models.TryGetValue(identity.ModelId, out var source) ||
+                    source.UnavailableReason is not (null or "capabilities_unknown") ||
+                    settings is not null && !Accepts(source, settings)) {
+                    return false;
+                }
+                ProviderModel model = Apply(source, settings);
+                if ((!model.SupportsTools || model.TextOnly || model.UnavailableReason is not null) &&
+                    registry.HasSavedSearch(identity)) {
+                    return false;
+                }
+                updates.Add(identity, (settings, model.UnavailableReason is null));
             }
-            registry.SaveSettings(identity, snapshot.Revision, settings, model.UnavailableReason is null);
-            Version++;
+            if (updates.Count > 0) {
+                registry.SaveSettings(providerId, snapshot.Revision, updates);
+                Version++;
+            }
             return true;
         }
     }

@@ -49,11 +49,16 @@ def custom_flow(root, dll, state, child, third, other, expect, advance):
     identifier = row["provider_id"]
     require(row["status"] == "ready" and row["models"][0]["id"] == MODEL and not third.calls and
             third.reads == 1 and other.connections == 0, "Получение каталога без генерации")
+    require(not any(m["display_name"].startswith("Учебный API · ") for m in child.catalog()["models"]),
+            "Новый каталог опубликован до выбора модели")
+    advance()
+    expect(b"custom-on")
     slug = chat(child, probe.STANDALONE, root / "third-cli")
     # отдельный процесс восстанавливает тестовое хранилище по тем же настройкам
     restart = root / "restart-custom"
     restart.mkdir(mode=0o700)
     shutil.copy2(state / "connections.json", restart)
+    shutil.copy2(state / "model-settings.json", restart)
     with providers() as (first, second), catalog_service(dll, restart, first, second, "studio", third=third) as fresh:
         chat(fresh, probe.DESKTOP, root / "third-desktop", slug)
     require(third.calls == [(MODEL, "codex", 0)] * 2 and third.reads == 2, "Ответы на двух запусках")

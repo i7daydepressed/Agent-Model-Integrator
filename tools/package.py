@@ -111,6 +111,7 @@ FILES = (
     "Dto/ClientUsage.cs",
     "Dto/CodexTurn.cs",
     "Dto/DashboardModel.cs",
+    "Dto/DashboardApplication.cs",
     "Dto/DashboardSettings.cs",
     "Dto/DashboardProbe.cs",
     "Dto/DashboardProvider.cs",

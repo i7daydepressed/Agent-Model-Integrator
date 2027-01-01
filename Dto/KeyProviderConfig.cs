@@ -4,6 +4,8 @@ namespace Ami.Dto;
 
 // параметры, которые владелец сверяет до ввода ключа
 internal sealed record KeyProviderConfig(string Name, string Address, string? ManualModel) {
+    public const string CloudAddress = "https://foundation-models.api.cloud.ru/v1/";
+    public const string StudioAddress = "https://api.aistudio.giga.chat/v1/";
     public const int Maximum = 14;
 
     public static bool IsCustom(string? id) {

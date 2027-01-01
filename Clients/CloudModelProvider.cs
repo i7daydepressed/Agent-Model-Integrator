@@ -17,7 +17,7 @@ internal sealed class CloudModelProvider : IModelProvider {
             throw new InvalidDataException();
         }
         known = routes.ToDictionary(route => route.ProviderModel, StringComparer.Ordinal);
-        var endpoint = new Uri("https://foundation-models.api.cloud.ru/v1/");
+        var endpoint = new Uri(KeyProviderConfig.CloudAddress);
         transport = client ?? new ChatCompletionsProvider(Id, DisplayName, endpoint,
             routes[0].ParallelRequests, routes[0].QueueLength);
     }

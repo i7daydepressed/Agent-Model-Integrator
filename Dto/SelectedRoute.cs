@@ -7,4 +7,5 @@ internal sealed record SelectedRoute(
     ModelSelection Selection,
     ProviderModel Model,
     IModelProvider Provider,
-    Guid Revision);
+    Guid Revision,
+    string? ApplicationId = null);

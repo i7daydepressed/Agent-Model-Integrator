@@ -391,8 +391,10 @@ internal sealed class StatusWindow : Window {
         working = loading = probing = false;
         UpdateStatus(service.Status, service.HasSession);
         string? outcome = service.Status.Dashboard?.Outcome;
-        if (command.StartsWith("model-", StringComparison.Ordinal) && modelEditor is not null) {
-            Select(0);
+        if (command.StartsWith("model-", StringComparison.Ordinal) || command.StartsWith("batch-", StringComparison.Ordinal)) {
+            if (modelEditor is not null && outcome is "ok" or "stale") {
+                Select(0);
+            }
             if (success && outcome == "ok") {
                 notice.Foreground = Accent;
                 notice.Text = "Настройки сохранены. Перезапустите Codex, чтобы он перечитал каталог.";
@@ -462,7 +464,7 @@ internal sealed class StatusWindow : Window {
             return section switch {
                 1 => "Путь к файлу можно выделить мышью и скопировать.",
                 _ when current.Configured == false => "В разделе «Ключи» укажите ключ или добавьте своего провайдера.",
-                _ => "Модель выбирайте в чате. Галочка разрешает этой модели отправлять поисковые запросы сервису Exa до отзыва разрешения."
+                _ => "Включите модели и полностью перезапустите Codex. «Разрешить Exa» сохраняет согласие на передачу поисковых строк с данными чата в Exa без подтверждения каждой отправки."
             };
         }
         return current.State switch {

@@ -11,6 +11,7 @@ internal sealed class ConnectionSettingsStore(string directory, IEnumerable<stri
 
     private const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     private const int Limit = 256 * 1024;
+    private const int ModelLimit = 32 * 1024 * 1024;
     private readonly string file = Path.Combine(directory, "connections.json");
     private readonly string modelFile = Path.Combine(directory, "model-settings.json");
     private static readonly JsonSerializerOptions Options = new() {
@@ -48,7 +49,7 @@ internal sealed class ConnectionSettingsStore(string directory, IEnumerable<stri
 
     public Dictionary<ModelIdentity, ModelOverride> LoadModels() {
         var result = new Dictionary<ModelIdentity, ModelOverride>();
-        if (!Exists(modelFile)) {
+        if (!Exists(modelFile, ModelLimit)) {
             return result;
         }
         byte[] data = File.ReadAllBytes(modelFile);
@@ -65,10 +66,10 @@ internal sealed class ConnectionSettingsStore(string directory, IEnumerable<stri
     }
 
     public void SaveModels(IEnumerable<ModelOverride> models) {
-        Write(modelFile, JsonSerializer.SerializeToUtf8Bytes(models, Options));
+        Write(modelFile, JsonSerializer.SerializeToUtf8Bytes(models, Options), ModelLimit);
     }
 
-    private static bool Exists(string file) {
+    private static bool Exists(string file, int limit = Limit) {
         FileInfo info = new(file);
         if (info.LinkTarget is not null || Directory.Exists(file)) {
             throw new InvalidDataException();
@@ -76,7 +77,7 @@ internal sealed class ConnectionSettingsStore(string directory, IEnumerable<stri
         if (!info.Exists) {
             return false;
         }
-        if (OperatingSystem.IsWindows() || info.Length is < 2 or > Limit || info.UnixFileMode != Private) {
+        if (OperatingSystem.IsWindows() || info.Length < 2 || info.Length > limit || info.UnixFileMode != Private) {
             throw new InvalidDataException();
         }
         return true;
@@ -86,12 +87,12 @@ internal sealed class ConnectionSettingsStore(string directory, IEnumerable<stri
         Write(file, JsonSerializer.SerializeToUtf8Bytes(bindings));
     }
 
-    private static void Write(string file, byte[] bytes) {
+    private static void Write(string file, byte[] bytes, int limit = Limit) {
         if (OperatingSystem.IsWindows()) {
             throw new PlatformNotSupportedException();
         }
-        bool replace = Exists(file);
-        if (bytes.Length > Limit) {
+        bool replace = Exists(file, limit);
+        if (bytes.Length > limit) {
             throw new InvalidDataException();
         }
         string temp = file + "." + Path.GetRandomFileName();

@@ -6,7 +6,7 @@ internal sealed record DashboardSnapshot(
     DashboardProvider[] Providers,
     bool SearchLinked) {
     public const int PageSize = 5;
-    public const int MaxFrame = 128 * 1024;
+    public const int MaxFrame = 1024 * 1024;
 
     public bool IsValid() {
         if (Outcome == "unavailable") {

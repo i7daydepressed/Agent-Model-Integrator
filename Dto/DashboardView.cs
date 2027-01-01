@@ -9,14 +9,15 @@ internal sealed record DashboardView(
     string Filter = "all",
     bool Unknown = true,
     bool Unavailable = true,
-    int Page = 0) {
+    int Page = 0,
+    bool WithNotes = false) {
     public const int MaxQuery = 200;
 
     public string Command() => "view-" + JsonSerializer.Serialize(this, JsonSerializerOptions.Web);
 
     public bool IsValid() {
         return ProviderId is { Length: > 0 and <= 128 } && Query is { Length: <= MaxQuery } &&
-            !Query.Any(char.IsControl) && Page >= 0 && Filter is "all" or "available" or "unknown" or "unavailable";
+            !Query.Any(char.IsControl) && Page >= 0 && Filter is "all" or "available" or "unknown" or "unavailable" or "enabled" or "disabled";
     }
 
     public static DashboardView? Parse(string command) {

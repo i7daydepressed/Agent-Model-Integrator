@@ -61,6 +61,21 @@ internal static class ModelCatalogTests {
         Require(catalog.Resolve(selection).Route is null);
         Require(catalog.Configure(new ModelIdentity(id, "manual"), new ModelSettings(null, null, "text")));
         Require(catalog.Resolve(selection).Route?.Model.TextOnly == true);
+        var identity = new ModelIdentity(id, "manual");
+        const string second = "test-client";
+        const string codex = DashboardApplication.Codex;
+        Require(catalog.ListFor(codex).Count == 1 && catalog.ListFor(second).Count == 0);
+        var preferences = new ModelSettings(8192, 6000, "text", true, [second], "только для владельца");
+        Require(catalog.Configure(identity, preferences));
+        Require(catalog.ListFor(codex).Count == 0 && catalog.ResolveFor(selection, codex).Route is null);
+        Require(catalog.ListFor(second).Single().Identity == identity &&
+            catalog.ResolveFor(selection, second).Route?.ApplicationId == second);
+        Require(catalog.Configure(identity, preferences with { Enabled = false }));
+        Require(catalog.ResolveFor(selection, second).Route is null && registry.Settings(identity)!.Includes(second));
+        Require(catalog.Configure(identity, preferences with { Applications = [codex, second] }));
+        Require(catalog.ListFor(codex).Count == 1 && catalog.ListFor(second).Count == 1);
+        Require(!catalog.Configure(identity, preferences with { Note = new string('a', ModelSettings.MaxNote + 1) }));
+        Require(!catalog.Configure(identity, preferences with { Applications = [second, second] }));
 
         Require(registry.EditProvider(new(id, registry.Revision(id), null), "", true, out _) == KeyOutcome.Saved);
         Require(!catalog.Configured && catalog.ListProviders().Count == 0);

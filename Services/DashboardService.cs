@@ -7,10 +7,11 @@ namespace Ami.Services;
 internal sealed class DashboardService(ManagedConnection connection, ResponseService responses) {
     private readonly Dictionary<ModelIdentity, string> tokens = [];
     private long version = -1;
+    private readonly Dictionary<string, string> batches = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DashboardView> views = new(StringComparer.Ordinal);
 
     public static bool Recognizes(string command) {
-        return command is "dashboard" or "reload" ||
+        return command.StartsWith("batch-", StringComparison.Ordinal) || command is "dashboard" or "reload" ||
             command.StartsWith("view-", StringComparison.Ordinal) ||
             command.StartsWith("model-", StringComparison.Ordinal) ||
             command.StartsWith("probe-", StringComparison.Ordinal) ||
@@ -28,9 +29,12 @@ internal sealed class DashboardService(ManagedConnection connection, ResponseSer
             cancellation.ThrowIfCancellationRequested();
             if (command.StartsWith("model-", StringComparison.Ordinal)) {
                 outcome = SetModel(command);
+            } else if (command.StartsWith("batch-", StringComparison.Ordinal)) {
+                outcome = ChangeSelection(command);
             }
             if (version != connection.Catalog.Version) {
                 tokens.Clear();
+                batches.Clear();
                 version = connection.Catalog.Version;
             }
             IReadOnlyList<ProviderCatalog> catalogs = connection.Catalog.ListProviders();
@@ -40,6 +44,7 @@ internal sealed class DashboardService(ManagedConnection connection, ResponseSer
                     outcome = "failed";
                 } else {
                     views[view.ProviderId] = view;
+                    batches.Remove(view.ProviderId);
                     foreach (ModelIdentity identity in tokens.Keys.Where(item => item.ProviderId == view.ProviderId).ToArray()) {
                         tokens.Remove(identity);
                     }
@@ -101,7 +106,7 @@ internal sealed class DashboardService(ManagedConnection connection, ResponseSer
     }
 
     private string SetModel(string command) {
-        if (command.Length is < 40 or > 1024 || command[38] != '-') {
+        if (command.Length is < 40 or > 8192 || command[38] != '-') {
             return "failed";
         }
         ModelIdentity? identity = TakeRow(command[6..38]);
@@ -132,6 +137,9 @@ internal sealed class DashboardService(ManagedConnection connection, ResponseSer
         }
 
         bool allow = command.StartsWith("exa-on-", StringComparison.Ordinal);
+        if (allow && !connection.Catalog.Published(identity, DashboardApplication.Codex)) {
+            return "failed";
+        }
         if (allow && !connection.Catalog.ListModels().Any(entry =>
             entry.Identity == identity && entry.UnavailableReason is null && entry.Model.SupportsTools && !entry.Model.TextOnly)) {
             return "failed";
@@ -148,16 +156,51 @@ internal sealed class DashboardService(ManagedConnection connection, ResponseSer
         }
     }
 
-    private DashboardProvider Describe(ProviderCatalog provider) {
-        DashboardView view = views.GetValueOrDefault(provider.ProviderId) ?? new DashboardView(provider.ProviderId);
+    // одноразовый идентификатор относится к полному отбору, включая невидимые страницы
+    private string ChangeSelection(string command) {
+        if (version != connection.Catalog.Version || command.Split('-') is not ["batch", "on" or "off", string token] ||
+            !Guid.TryParseExact(token, "N", out _)) {
+            return "stale";
+        }
+        string? id = batches.FirstOrDefault(pair => pair.Value == token).Key;
+        if (id is null || !views.TryGetValue(id, out var view)) {
+            return "stale";
+        }
+        batches.Remove(id);
+        ProviderCatalog? provider = connection.Catalog.ListProviders().FirstOrDefault(item => item.ProviderId == id);
+        if (provider is null) {
+            return "stale";
+        }
+        bool enabled = command.StartsWith("batch-on-", StringComparison.Ordinal);
+        var changes = new Dictionary<ModelIdentity, ModelSettings?>();
+        foreach (var row in Matches(provider, view, out _, out _)) {
+            DashboardSettings? settings = connection.DescribeSettings(row);
+            if (settings is not null && settings.Current.Enabled != enabled) {
+                changes.Add(row.Identity, settings.Current with { Enabled = enabled });
+            }
+        }
+        try {
+            return connection.Catalog.ConfigureAll(id, changes) ? "ok" : "failed";
+        } catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+            InvalidOperationException or InvalidDataException) {
+            return "failed";
+        }
+    }
+
+    private List<CatalogModel> Matches(ProviderCatalog provider, DashboardView view, out int unknown, out int unavailable) {
         string query = view.Query.Trim();
         bool searching = query.Length > 0;
         var matches = new List<CatalogModel>();
-        int unknown = 0;
-        int unavailable = 0;
+        unknown = unavailable = 0;
         foreach (CatalogModel row in provider.Models) {
+            ModelSettings? settings = connection.DescribeSettings(row)?.Current;
+            string note = settings?.Note ?? "";
+            if (view.WithNotes && string.IsNullOrWhiteSpace(note)) {
+                continue;
+            }
             if (searching && !row.Model.Id.Contains(query, StringComparison.OrdinalIgnoreCase) &&
-                !row.Model.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)) {
+                !row.Model.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                !note.Contains(query, StringComparison.OrdinalIgnoreCase)) {
                 continue;
             }
             string group = row.UnavailableReason switch {
@@ -170,14 +213,26 @@ internal sealed class DashboardService(ManagedConnection connection, ResponseSer
             } else if (group == "unavailable") {
                 unavailable++;
             }
-            if (view.Filter == "all") {
-                if (!searching && ((group == "unknown" && !view.Unknown) || (group == "unavailable" && !view.Unavailable))) {
-                    continue;
-                }
-            } else if (view.Filter != group) {
-                continue;
+            bool include = view.Filter switch {
+                "enabled" => settings is { Enabled: true },
+                "disabled" => settings is { Enabled: false },
+                "all" => searching || view.WithNotes || (group != "unknown" || view.Unknown) &&
+                    (group != "unavailable" || view.Unavailable),
+                _ => view.Filter == group
+            };
+            if (include) {
+                matches.Add(row);
             }
-            matches.Add(row);
+        }
+        return matches;
+    }
+
+    private DashboardProvider Describe(ProviderCatalog provider) {
+        DashboardView view = views.GetValueOrDefault(provider.ProviderId) ?? new DashboardView(provider.ProviderId);
+        var matches = Matches(provider, view, out int unknown, out int unavailable);
+        if (!batches.TryGetValue(provider.ProviderId, out string? batch)) {
+            batch = Guid.NewGuid().ToString("N");
+            batches.Add(provider.ProviderId, batch);
         }
 
         // сначала отбор во всем каталоге, затем страница одного подключения
@@ -194,7 +249,7 @@ internal sealed class DashboardService(ManagedConnection connection, ResponseSer
         return new DashboardProvider(provider.ProviderId, provider.ProviderName, status,
             connection.Catalog.RefreshedAt(provider.ProviderId), provider.RefreshDeferred,
             connection.Registry.KeyRejected(provider.ProviderId), rows, provider.Models.Count,
-            view, pages, matches.Count, unknown, unavailable);
+            view, pages, matches.Count, unknown, unavailable, batch);
     }
 
     private DashboardModel DescribeModel(CatalogModel entry) {

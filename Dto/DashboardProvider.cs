@@ -13,4 +13,5 @@ internal sealed record DashboardProvider(
     int Pages,
     int Matches,
     int UnknownCount,
-    int UnavailableCount);
+    int UnavailableCount,
+    string BatchToken = "");

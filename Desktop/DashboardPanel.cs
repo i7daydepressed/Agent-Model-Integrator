@@ -44,7 +44,7 @@ internal sealed class DashboardPanel : StackPanel {
             Children.Add(ProviderCard(provider));
         }
         if (snapshot.Providers.Any(item => item.Total > 0)) {
-            Children.Add(Label("Чтобы запретить следующие поиски, снимите галочку. " +
+            Children.Add(Label("Чтобы запретить следующие поиски, нажмите «Отозвать Exa». " +
                 "Клиент может запросить дополнительное подтверждение.", 13, Muted));
         }
     }
@@ -132,7 +132,7 @@ internal sealed class DashboardPanel : StackPanel {
         DashboardView view = provider.View;
         var input = new TextBox {
             Text = drafts.GetValueOrDefault(provider.Id, view.Query),
-            PlaceholderText = "Название или ID модели",
+            PlaceholderText = "Название, ID или текст заметки",
             MaxLength = DashboardView.MaxQuery,
             FontSize = 13,
             VerticalContentAlignment = VerticalAlignment.Center
@@ -153,7 +153,7 @@ internal sealed class DashboardPanel : StackPanel {
         Button clear = ActionButton("Сбросить", () => {
             drafts.Remove(provider.Id);
             input.Text = "";
-            send((view with { Query = "", Filter = "all", Page = 0 }).Command());
+            send((view with { Query = "", Filter = "all", WithNotes = false, Page = 0 }).Command());
         });
         var buttons = new StackPanel {
             Orientation = Orientation.Horizontal,
@@ -175,8 +175,16 @@ internal sealed class DashboardPanel : StackPanel {
         Filter("available", "Доступны");
         Filter("unknown", "Не подтверждены");
         Filter("unavailable", "Недоступны");
+        Filter("enabled", "Включены");
+        Filter("disabled", "Выключены");
+        Button noted = ActionButton("С заметками", () => send((view with { WithNotes = !view.WithNotes, Page = 0 }).Command()));
+        if (view.WithNotes) {
+            noted.Background = Selected;
+            noted.Foreground = Accent;
+        }
+        filters.Children.Add(noted);
         controls.Children.Add(filters);
-        if (view.Query.Length > 0 || view.Filter != "all") {
+        if (view.Query.Length > 0 || view.WithNotes || view.Filter != "all") {
             controls.Children.Add(Label($"Найдено моделей · {provider.Matches}", 12, Muted));
         } else {
             var groups = new WrapPanel { ItemSpacing = 8, LineSpacing = 6 };
@@ -196,6 +204,17 @@ internal sealed class DashboardPanel : StackPanel {
                 controls.Children.Add(groups);
             }
         }
+        Button include = ActionButton("Выбрать все", () => send("batch-on-" + provider.BatchToken));
+        Button exclude = ActionButton("Снять все", () => send("batch-off-" + provider.BatchToken));
+        var scope = Label("", 12, Muted);
+        void UpdateScope() {
+            bool applied = (input.Text ?? "").Trim() == view.Query;
+            include.IsEnabled = exclude.IsEnabled = applied && provider.Matches > 0 && provider.BatchToken.Length > 0;
+            scope.Text = applied ? $"На всех страницах · {provider.Matches}. Недоступные пропускаются." : "Нажмите «Найти», чтобы применить запрос.";
+        }
+        input.TextChanged += (_, _) => UpdateScope();
+        UpdateScope();
+        controls.Children.Add(new WrapPanel { ItemSpacing = 8, LineSpacing = 4, Children = { include, exclude, scope } });
         return controls;
     }
 
@@ -207,6 +226,15 @@ internal sealed class DashboardPanel : StackPanel {
         }
 
         if (model.Settings is { } settings) {
+            if (settings.Current.Enabled) {
+                string names = string.Join(", ", DashboardApplication.Registered
+                    .Where(client => settings.Current.Includes(client.Id)).Select(client => client.Name));
+                info.Children.Add(names.Length > 0 ? Label("Приложения · " + names, 12, Accent, true) :
+                    Label("Выберите приложение в настройках модели.", 12, Warning));
+            }
+            if (!string.IsNullOrWhiteSpace(settings.Current.Note)) {
+                info.Children.Add(Label("Есть личная заметка", 12, Muted));
+            }
             if (settings.Current.Window is int size) {
                 string window = ModelSettingsPanel.Number(ModelSettings.Effective(size));
                 string limit = settings.Current.Threshold is int count ? ModelSettingsPanel.Number(count) : "авто";
@@ -221,7 +249,7 @@ internal sealed class DashboardPanel : StackPanel {
         }
         if (!model.Available) {
             string reason = model.UnavailableReason switch {
-                "capabilities_unknown" => "Возможности модели не подтверждены.",
+                "capabilities_unknown" => "Включите модель, чтобы добавить её в меню.",
                 "unsupported_effort" => "AMI не поддерживает заявленные уровни усилия.",
                 "access_denied" => "Доступ к модели закрыт.",
                 "ambiguous_model" => "Провайдер вернул противоречивые данные.",
@@ -234,27 +262,24 @@ internal sealed class DashboardPanel : StackPanel {
             info.Children.Add(Label("Ответ модели не подтверждён", 12, Muted));
         }
         if (model.Suspended) {
-            string notice = model.Available
-                ? "Отзыв не сохранён. До перезапуска поиск заблокирован. Повторите снятие галочки."
+            string notice = model.Settings?.Current is { } saved && (!saved.Enabled || !saved.Includes(DashboardApplication.Codex))
+                ? "Поиск приостановлен, пока модель скрыта от Codex."
+                : model.Available
+                ? "Отзыв не сохранён. До перезапуска поиск заблокирован. Повторите отзыв."
                 : "Разрешение сохранено, но приостановлено. Его можно снять.";
             info.Children.Add(Label(notice, 13, Warning));
         }
 
-        var search = new CheckBox {
-            Content = "Поиск Exa",
-            FontSize = 13,
-            IsChecked = model.Search,
-            IsEnabled = model.Token is not null && (model.Search || model.Available &&
-                model.Settings is { CanUseTools: true, Current.Mode: not "text" }),
-            VerticalAlignment = VerticalAlignment.Center
+        var publish = new CheckBox {
+            Content = "Включена", FontSize = 13, IsChecked = model.Settings?.Current.Enabled == true,
+            IsEnabled = model.Token is not null && model.Settings is not null
         };
-        Avalonia.Automation.AutomationProperties.SetName(search, $"Поиск Exa · {provider.Name} · {model.Id}");
-        search.Click += (_, _) => {
-            // показываем только состояние, которое служба подтвердила после записи
-            search.IsChecked = model.Search;
-            if (model.Token is not null) {
-                string action = model.Search ? "off" : "on";
-                send($"exa-{action}-{model.Token}");
+        Avalonia.Automation.AutomationProperties.SetName(publish, $"Предоставлять приложениям · {provider.Name} · {model.Id}");
+        publish.Click += (_, _) => {
+            if (model.Settings?.Current is ModelSettings current && model.Token is string token) {
+                // дожидаемся подтверждения записи от службы
+                publish.IsChecked = current.Enabled;
+                send((current with { Enabled = !current.Enabled }).Command(token));
             }
         };
         var actions = new StackPanel {
@@ -262,6 +287,7 @@ internal sealed class DashboardPanel : StackPanel {
             HorizontalAlignment = HorizontalAlignment.Right,
             Spacing = 4
         };
+        actions.Children.Add(publish);
         if (model.Available && model.ProbeEffort is not null && model.Token is not null) {
             Button check = ActionButton(model.Probe is null ? "Проверить доступ" : "Результат проверки",
                 () => confirm(provider, model));
@@ -273,7 +299,13 @@ internal sealed class DashboardPanel : StackPanel {
             Avalonia.Automation.AutomationProperties.SetName(edit, $"Настроить модель · {provider.Name} · {model.Id}");
             actions.Children.Add(edit);
         }
-        actions.Children.Add(search);
+        if (model.Token is not null && (model.Search || model.Available &&
+            model.Settings is { CanUseTools: true, Current.Mode: not "text", Current.Enabled: true } available &&
+            available.Current.Includes(DashboardApplication.Codex))) {
+            string action = model.Search ? "off" : "on";
+            actions.Children.Add(ActionButton(model.Search ? "Отозвать Exa" : "Разрешить Exa",
+                () => send($"exa-{action}-{model.Token}")));
+        }
         return Pair(info, actions);
     }
 

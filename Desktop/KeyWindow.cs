@@ -85,9 +85,9 @@ internal sealed class KeyWindow : Window {
         } else {
             content.Children.Add(Label("Достигнут предел в 14 дополнительных подключений.", 14, Muted));
         }
-        content.Children.Add(Provider("Cloud.ru", snapshot.Cloud, snapshot.CloudProblem, KeyAction.AddCloud,
+        content.Children.Add(Provider("Cloud.ru", KeyProviderConfig.CloudAddress, snapshot.Cloud, snapshot.CloudProblem, KeyAction.AddCloud,
             KeyAction.ReplaceCloud, KeyAction.RemoveCloud, KeyAction.RestoreCloud));
-        content.Children.Add(Provider("Sber AI Studio", snapshot.Sber, snapshot.SberProblem, KeyAction.AddSber,
+        content.Children.Add(Provider("Sber AI Studio", KeyProviderConfig.StudioAddress, snapshot.Sber, snapshot.SberProblem, KeyAction.AddSber,
             KeyAction.ReplaceSber, KeyAction.RemoveSber, KeyAction.RestoreSber));
         foreach (KeyProviderEntry entry in snapshot.Providers ?? []) {
             content.Children.Add(ConnectedProvider(entry));
@@ -98,30 +98,15 @@ internal sealed class KeyWindow : Window {
 
     private Control ConnectedProvider(KeyProviderEntry entry) {
         var config = entry.Config;
-        var body = new StackPanel { Spacing = 6 };
-        body.Children.Add(Label(config.Name, 16, Ink, true));
-        body.Children.Add(Label(config.Address));
-        if (config.ManualModel is string id) {
-            body.Children.Add(Label("Без каталога · " + id, 13, Muted));
-        }
+        var actions = new WrapPanel { ItemSpacing = 8, LineSpacing = 6 };
         if (entry.Slot == KeySlot.Stored) {
-            body.Children.Add(new StackPanel {
-                Orientation = Orientation.Horizontal,
-                Spacing = 8,
-                Children = {
-                    ActionButton("Изменить подключение", () => EditProvider(entry)),
-                    ActionButton("Удалить провайдера", () => ConfirmProvider(entry, null))
-                }
-            });
+            actions.Children.Add(ActionButton("Изменить подключение", () => EditProvider(entry)));
+            actions.Children.Add(ActionButton("Удалить провайдера", () => ConfirmProvider(entry, null)));
         } else if (entry.Problem.Stage == KeyStage.Approval) {
-            body.Children.Add(Label(Explain(entry.Problem), 14, Warning));
-            body.Children.Add(ActionButton("Восстановить доступ",
+            actions.Children.Add(ActionButton("Восстановить доступ",
                 () => ConfirmAccess(config.Name, KeyAction.RestoreProvider, entry)));
-        } else {
-            body.Children.Add(Label(entry.Problem.Stage == KeyStage.None ?
-                "Проверьте доступ к записи в связке macOS." : Explain(entry.Problem), 14, Warning));
         }
-        return Card(body);
+        return ProviderCard(config.Name, config.Address, entry.Slot, entry.Problem, actions, config.ManualModel);
     }
 
     private void EditProvider(KeyProviderEntry? entry) {
@@ -181,12 +166,12 @@ internal sealed class KeyWindow : Window {
         }
         content.Children.Add(Card(summary));
         if (remove) {
-            content.Children.Add(Label("AMI удалит подключение и его ключ с этого Mac. Остальные подключения сохранятся.", 14));
+            content.Children.Add(Label("AMI удалит подключение и его ключ с этого Mac. Заметки и выбор моделей этого подключения станут недоступны.", 14));
         } else {
             content.Children.Add(Label("После сохранения AMI отправит этому сервису ключ для запроса каталога. " +
                 "Сохраняйте подключение, только если доверяете адресу.", 14));
             if (entry is not null) {
-                content.Children.Add(Label("При изменении подключения его настройки моделей и разрешения на поиск будут сброшены.", 13, Muted));
+                content.Children.Add(Label("При изменении подключения сбросятся выбор моделей, настройки, заметки и разрешения на поиск.", 13, Muted));
             }
             input = new TextBox {
                 PasswordChar = '●',
@@ -218,33 +203,42 @@ internal sealed class KeyWindow : Window {
 
     private Control Provider(
         string name,
+        string address,
         KeySlot slot,
         KeyProblem problem,
         KeyAction add,
         KeyAction replace,
         KeyAction remove,
         KeyAction restore) {
+        var buttons = new WrapPanel { ItemSpacing = 8, LineSpacing = 6 };
+        if (slot == KeySlot.Stored) {
+            buttons.Children.Add(ActionButton("Заменить ключ", () => Edit(name, replace)));
+            buttons.Children.Add(ActionButton("Удалить ключ", () => Edit(name, remove)));
+        } else if (slot == KeySlot.Empty) {
+            buttons.Children.Add(ActionButton("Добавить ключ", () => Edit(name, add)));
+        } else if (problem.Stage == KeyStage.Approval) {
+            buttons.Children.Add(ActionButton("Восстановить доступ", () => ConfirmAccess(name, restore)));
+        }
+        return ProviderCard(name, address, slot, problem, buttons);
+    }
+
+    private static Control ProviderCard(
+        string name, string address, KeySlot slot, KeyProblem problem, WrapPanel actions, string? manualId = null) {
         string state = slot switch {
             KeySlot.Stored => "Ключ задан",
             KeySlot.Empty => "Нет ключа",
             _ => "Нет доступа к связке macOS"
         };
-        var data = new StackPanel { Spacing = 5 };
-        data.Children.Add(Label(name, 16, Ink, true));
-        data.Children.Add(Label(state, 13, slot == KeySlot.Unavailable ? Warning : Muted));
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        if (slot == KeySlot.Stored) {
-            buttons.Children.Add(ActionButton("Заменить", () => Edit(name, replace)));
-            buttons.Children.Add(ActionButton("Удалить", () => Edit(name, remove)));
-        } else if (slot == KeySlot.Empty) {
-            buttons.Children.Add(ActionButton("Добавить", () => Edit(name, add)));
-        } else if (problem.Stage == KeyStage.Approval) {
-            buttons.Children.Add(ActionButton("Восстановить доступ", () => ConfirmAccess(name, restore)));
-        } else if (problem.Stage == KeyStage.None) {
-            data.Children.Add(Label("Проверьте права службы и состояние связки. Запись отключена.", 13, Muted));
+        var body = new StackPanel { Spacing = 7 };
+        body.Children.Add(Pair(Label(name, 16, Ink, true), Label(state, 13, slot == KeySlot.Unavailable ? Warning : Muted)));
+        body.Children.Add(Label(address, 13, Muted));
+        if (manualId is not null) {
+            body.Children.Add(Label("Без каталога · " + manualId, 13, Muted));
         }
-        var body = new StackPanel { Spacing = 8 };
-        body.Children.Add(Pair(data, buttons));
+        if (slot == KeySlot.Unavailable && problem.Stage == KeyStage.None) {
+            body.Children.Add(Label("Проверьте права службы и состояние связки. Запись отключена.", 13, Muted));
+        }
+        body.Children.Add(actions);
         if (problem.Stage != KeyStage.None) {
             body.Children.Add(Label(Explain(problem), 14, Warning, true));
         }
@@ -360,7 +354,7 @@ internal sealed class KeyWindow : Window {
             content.Children.Add(input);
         }
         string explanation = adding ? "После сохранения обновите каталог в окне «Подключения»." :
-            "AMI сбросит отметки ответов и разрешения на поиск у моделей этого провайдера. " +
+            "AMI сбросит выбор моделей, заметки, отметки ответов и разрешения на поиск у этого провайдера. " +
             "Настройки другого подключения сохранятся.";
         if (removing) {
             explanation += " Ключ удалится только из AMI на этом Mac.";
@@ -416,7 +410,7 @@ internal sealed class KeyWindow : Window {
         bool removed = action is KeyAction.RemoveCloud or KeyAction.RemoveSber;
         string message = result.Outcome switch {
             KeyOutcome.Saved when action == KeyAction.RemoveProvider => "Подключение и ключ удалены с этого Mac.",
-            KeyOutcome.Saved when edit is not null => "Подключение сохранено. Откройте «Подключения». Если возможности модели неизвестны, нажмите «Настроить модель».",
+            KeyOutcome.Saved when edit is not null => "Подключение сохранено. В «Подключениях» включите нужные модели и перезапустите Codex.",
             KeyOutcome.Duplicate => "Это имя уже занято. Задайте другое имя провайдера.",
             KeyOutcome.Invalid when edit is not null => "Проверьте адрес, имя и формат ключа.",
             KeyOutcome.Failed when result.OperationProblem.Stage != KeyStage.None => Explain(result.OperationProblem),

@@ -95,7 +95,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 "Адрес или размер запроса генерации")
         data = json.loads(self.rfile.read(size))
         mock = self.server
-        allowed = (*SBER_MODELS, OMNI, UNKNOWN) if mock.provider == "sber" else (MODEL,)
+        allowed = (*SBER_MODELS, OMNI, UNKNOWN) if mock.provider == "sber" else (getattr(mock, "expected_model", MODEL),)
         if data["model"] in (OMNI, UNKNOWN):
             require(not set(data).intersection(("tools", "tool_choice", "parallel_tool_calls")),
                     "В текстовый профиль переданы инструменты")
@@ -110,6 +110,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
                     and messages[1] == dict(role="user", content="Ответь только числом. Сколько будет 17 + 26?"),
                     "История в проверке доступа")
             return data
+        if hasattr(mock, "excluded"):
+            require(mock.excluded not in json.dumps(data), "Личная заметка отправлена модели")
         if mock.mode == "codex":
             messages = json.dumps(data["messages"])
             require(marker(mock) in messages and marker(mock.other) not in messages, "Провайдер получил чужой ход")
