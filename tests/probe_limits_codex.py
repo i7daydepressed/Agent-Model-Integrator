@@ -19,6 +19,8 @@ from probe_catalog_codex import DESKTOP, STANDALONE, Rpc, profile, sandbox
 TOOL_NAME = "ami_fixture_echo"
 CALL_ID = "fixture-limit-call"
 TOOL_RESULT = "AMI_SYNTHETIC_RESULT_7"
+TOOL_PREFACE = "AMI_BEFORE_FIXTURE"
+TOOL_MODES = ("tool", "tool-mixed", "tool-persistent")
 ARGUMENTS = {"n": 7}
 TOOL = dict(type="function", name=TOOL_NAME, description="Return a synthetic fixed value",
             inputSchema=dict(type="object", properties={"n": {"type": "integer"}}, required=["n"],
@@ -52,7 +54,7 @@ class LimitProvider(Provider):
 
         number = len(mock.records) - mock.start
         mode = mock.mode
-        tool_mode = mode in ("tool", "tool-persistent")
+        tool_mode = mode in TOOL_MODES
         tool_first = tool_mode and number == 0
         outputs = [row for row in messages if row.get("role") == "tool"]
         calls = [call for row in messages for call in row.get("tool_calls", []) if call.get("id") == CALL_ID]
@@ -62,14 +64,17 @@ class LimitProvider(Provider):
         declared = any(row.get("function", {}).get("name") == TOOL_NAME for row in data.get("tools", []))
         if tool_mode and not tool_first:
             require(result_ok, "Потерян идентификатор или результат синтетического инструмента")
+            if mode == "tool-mixed":
+                require(messages[-2].get("content") == TOOL_PREFACE and messages[-2].get("tool_calls") == calls,
+                        "Текст и вызов не вернулись одной репликой")
         error = (mode in ("no-header", "invalid", "persistent", "cancel") or
-                 mode == "recover" and number == 0 or mode == "tool" and number == 1 or
+                 mode == "recover" and number == 0 or mode in ("tool", "tool-mixed") and number == 1 or
                  mode == "tool-persistent" and number > 0)
         status = 429 if error else 200
         if tool_first and not declared:
             status = 400
         retry = {"invalid": "61", "persistent": "1", "recover": "2", "cancel": str(WAIT_SECONDS),
-                 "tool": "2", "tool-persistent": "1"}.get(mode)
+                 "tool": "2", "tool-mixed": "2", "tool-persistent": "1"}.get(mode)
         if status != 429:
             retry = None
         canonical = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
@@ -93,6 +98,8 @@ class LimitProvider(Provider):
             call = dict(index=0, id=CALL_ID, type="function",
                         function=dict(name=TOOL_NAME, arguments=json.dumps(ARGUMENTS)))
             frames = [frame(dict(role="assistant", tool_calls=[call])), frame({}, "tool_calls")]
+            if mode == "tool-mixed":
+                frames.insert(0, frame(dict(content=TOOL_PREFACE)))
         else:
             frames = [frame(dict(role="assistant", content=mock.reply)), frame({}, "stop")]
         frames.append(dict(choices=[], usage=dict(prompt_tokens=5, completion_tokens=2, total_tokens=7)))
@@ -194,7 +201,8 @@ class LimitRpc(Rpc):
                     errors.append((terminal["error"], None))
                 self.tool_thread = None
                 details = json.dumps(errors, ensure_ascii=False)
-                return dict(status=terminal["status"], reply=texts == [mock.reply],
+                expected = [TOOL_PREFACE, mock.reply] if mock.mode == "tool-mixed" else [mock.reply]
+                return dict(status=terminal["status"], reply=texts == expected,
                             will_retry=sum(retry is True for _, retry in errors),
                             saw_429="429" in details,
                             provider_code_visible="provider_limit" in details,
@@ -232,7 +240,7 @@ def scenario(client, cwd, mock, mode):
     mock.start = len(mock.records)
     other = len(mock.other.records)
     started = time.monotonic()
-    tool = mode in ("tool", "tool-persistent")
+    tool = mode in TOOL_MODES
     turn = client.new_turn(cwd, mock, tool=tool, interrupt=mode == "cancel")
     elapsed = time.monotonic() - started
     if mode == "cancel" and mock.records[mock.start:]:
@@ -262,7 +270,7 @@ def scenario(client, cwd, mock, mode):
     elif tool:
         require(rows[0]["tool_declared"] and all(row["result"] for row in compared) and same and
                 turn["executions"] == 1, "Повтор динамического инструмента или изменённый результат")
-        if mode == "tool":
+        if mode in ("tool", "tool-mixed"):
             require(statuses == [200, 429, 200] and turn["status"] == "completed" and turn["reply"] and
                     turn["will_retry"] == 1 and gaps[-1] >= 1.8, "Итог хода с инструментом")
         else:
@@ -331,7 +339,8 @@ def probe(dll, binary):
                     print(json.dumps(dict(version=version.group(1), **outcome)), flush=True)
                 for mock, mode in ((cloud, "no-header"), (sber, "ready"), (cloud, "invalid"),
                                    (cloud, "recover"), (sber, "persistent"), (cloud, "ready"),
-                                   (cloud, "cancel"), (sber, "tool"), (sber, "tool-persistent")):
+                                   (cloud, "cancel"), (sber, "tool"), (cloud, "tool-mixed"),
+                                   (sber, "tool-persistent")):
                     outcome = scenario(client, options["cwd"], mock, mode)
                     print(json.dumps(dict(version=version.group(1), **outcome), ensure_ascii=False), flush=True)
 

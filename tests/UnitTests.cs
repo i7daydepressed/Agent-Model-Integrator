@@ -499,6 +499,23 @@ internal static class UnitTests {
         Reject<RequestValidationException>(() => Prepare(), "named choice on a final quote");
 
         request.Remove("tool_choice");
+        history.Add(new JsonObject {
+            ["type"] = "function_call",
+            ["call_id"] = "history",
+            ["name"] = "read",
+            ["arguments"] = "{}"
+        });
+        history.Add(new JsonObject {
+            ["type"] = "function_call_output",
+            ["call_id"] = "history",
+            ["output"] = "done"
+        });
+        JsonArray separate = JsonNode.Parse(Prepare().Payload)!["messages"]!.AsArray();
+        Require(separate[2]!["tool_calls"] is null && separate[3]!["tool_calls"] is JsonArray &&
+            (string?)separate[4]!["tool_call_id"] == "history", "quoted text stays outside the call group");
+        history.RemoveAt(3);
+        history.RemoveAt(2);
+
         foreach (string role in new[] { "system", "developer", "assistant", "user" }) {
             string content = role == "user" ? " \n\t" : "служебное продолжение";
             history.Add(new JsonObject { ["role"] = role, ["content"] = content });

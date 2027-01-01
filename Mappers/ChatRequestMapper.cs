@@ -323,20 +323,31 @@ internal sealed class ChatRequestMapper(
         CheckIdentity(names, original, wireName);
         CheckIdentity(historicalNames, original, wireName);
         historicalNames.TryAdd(wireName, original);
-        if (activeCalls is null) {
-            activeCalls = new JsonArray();
-            var assistant = new JsonObject { ["role"] = "assistant", ["tool_calls"] = activeCalls };
-            if (protocol.RequireCallContent) {
-                assistant["content"] = "";
-            }
-            messages.Add(assistant);
-        }
+        activeCalls ??= BeginCallGroup();
         activeCalls.Add(new JsonObject {
             ["type"] = "function",
             ["id"] = id,
             ["function"] = new JsonObject { ["name"] = wireName, ["arguments"] = arguments }
         });
         expectedResults.Add(id, search ? "tool_search_output" : "function_call_output");
+    }
+
+    private JsonArray BeginCallGroup() {
+        var group = new JsonArray();
+        // в Responses текст и вызовы разделены, провайдеру возвращаем одну реплику
+        // цитата из другого чата остается отдельной даже при той же роли
+        if (!awaitingUserAfterQuote && messages.Count > 0 && messages[^1] is JsonObject previous &&
+            (string?)previous["role"] == "assistant") {
+            previous["tool_calls"] = group;
+            return group;
+        }
+
+        var assistant = new JsonObject { ["role"] = "assistant", ["tool_calls"] = group };
+        if (protocol.RequireCallContent) {
+            assistant["content"] = "";
+        }
+        messages.Add(assistant);
+        return group;
     }
 
     private void AddResult(JsonObject item, string kind) {

@@ -108,7 +108,7 @@ internal static class ToolStreamTests {
         string stream = Frame(new { content = "", tool_calls = new[] { Call(0, "a", arguments[..split]) } })
             + Frame(new { tool_calls = new[] { new { index = 0, function = new { arguments = arguments[split..] } } } })
             + End("tool_calls");
-        JsonArray output = await CheckSuccessAsync(request, stream, "a");
+        JsonArray output = await CheckSuccessAsync(request, stream, null, "a");
         JsonNode item = output.Single()!;
         Check((string?)item["name"] == "spawn_agent" && (string?)item["namespace"] == "multi_agent_v1" &&
             (string?)item["arguments"] == arguments, "arguments and namespace received by client");
@@ -129,20 +129,70 @@ internal static class ToolStreamTests {
         string text = Frame(new { content = "test" });
         string call = Frame(new { tool_calls = new[] { Call(0, "a", Message) } });
         string end = End("tool_calls");
-        JsonArray plain = await CheckSuccessAsync(Request(), text + End("stop"));
+        JsonArray plain = await CheckSuccessAsync(Request(), text + End("stop"), "test");
         Check((string?)plain.Single()!["content"]![0]!["text"] == "test", "text output");
         string other = Frame(new { tool_calls = new[] { Call(1, "b", Items) } });
-        await CheckSuccessAsync(Request(), other + call + end, "a", "b");
+        await CheckSuccessAsync(Request(), other + call + end, null, "a", "b");
 
-        // снимок отказа версии 024.4.2, при поддержке смешанного ответа ожидать оба элемента
-        await CheckFailureAsync(text + call + end, startedText: true);
-        await CheckFailureAsync(call + text + end, startedText: false);
-        await CheckFailureAsync(Frame(new { content = "test", tool_calls = new[] { Call(0, "a", Message) } }) + end, startedText: true);
+        string same = Frame(new { content = "test", tool_calls = new[] { Call(0, "a", Message) } });
+        foreach (string frames in new[] { text + call, call + text, same }) {
+            await CheckSuccessAsync(Request(), frames + end, "test", "a");
+        }
+        JsonObject request = Request();
+        JsonArray combined = await CheckSuccessAsync(request, other + text + call + text + end, "testtest", "a", "b");
+        CheckMixedHistory(request, combined);
+        await CheckSearchAsync(text, end);
+
+        // текст не должен скрывать незаконченный вызов или разрешать запрещенную функцию
+        JsonObject forbidden = Request();
+        forbidden["tool_choice"] = "none";
+        await CheckFailureAsync(text + call + end, startedText: true, forbidden);
+        await CheckFailureAsync(text + call + End("stop"), startedText: true);
+        await CheckFailureAsync(text + call, startedText: true);
+        await CheckFailureAsync(text + other + end, startedText: true);
+        var (_, shortOutput, shortCalls) = await ReadAsync(Request(), text + call + End("length"), "incomplete");
+        Check(shortCalls.Count == 0 && (string?)shortOutput.Single()!["status"] == "incomplete" &&
+            (string?)shortOutput[0]!["type"] == "message", "truncated response contains only partial text");
         await CheckFailureAsync(text, startedText: true);
         await CheckFailureAsync(other + end, startedText: false);
         foreach (object invalid in new[] { Call(1, "a", Items), Call(1, "b", "{"), Call(1, "lookup", Items) }) {
             await CheckFailureAsync(call + Frame(new { tool_calls = new[] { invalid } }) + end, startedText: false);
+            await CheckFailureAsync(text + call + Frame(new { tool_calls = new[] { invalid } }) + end, startedText: true);
         }
+    }
+
+    private static void CheckMixedHistory(JsonObject request, JsonArray output) {
+        JsonArray history = request["input"]!.AsArray();
+        foreach (JsonNode? item in output) {
+            history.Add(item!.DeepClone());
+        }
+        foreach (string id in new[] { "b", "a" }) {
+            history.Add(new JsonObject { ["type"] = "function_call_output", ["call_id"] = id, ["output"] = id });
+        }
+
+        JsonArray messages = Payload(request)["messages"]!.AsArray();
+        JsonNode assistant = messages[^3]!;
+        JsonArray group = assistant["tool_calls"]!.AsArray();
+        Check((string?)assistant["role"] == "assistant" && (string?)assistant["content"] == "testtest" &&
+            group.Count == 2 && (string?)group[0]!["id"] == "a" && (string?)group[1]!["id"] == "b",
+            "one assistant message with two calls");
+        Check((string?)messages[^2]!["tool_call_id"] == "b" && (string?)messages[^1]!["tool_call_id"] == "a",
+            "results in reverse order");
+    }
+
+    private static async Task CheckSearchAsync(string text, string end) {
+        JsonObject request = Request();
+        request["tools"] = JsonNode.Parse("""[{"type":"tool_search","execution":"client"}]""");
+        var function = new { name = "tool_search", arguments = """{"query":"echo"}""" };
+        var lookup = new { index = 0, id = "search", type = "function", function };
+        string stream = text + Frame(new { tool_calls = new[] { lookup } }) + end;
+        var (events, output, calls) = await ReadAsync(request, stream, "completed");
+        Check(output.Count == 2 && (string?)output[1]!["type"] == "tool_search_call" &&
+            (string?)output[1]!["arguments"]!["query"] == "echo" &&
+            JsonNode.DeepEquals(output[1], calls.Single()), "search after text");
+        Check(events.Length == 10 && (int)events[7]["output_index"]! == 1 &&
+            (int)events[8]["output_index"]! == 1 && JsonNode.DeepEquals(events[8]["item"], output[1]),
+            "one search item after message");
     }
 
     private static async Task<(JsonObject[] Events, JsonArray Output, List<JsonObject> Calls)> ReadAsync(
@@ -168,13 +218,16 @@ internal static class ToolStreamTests {
         JsonNode final = events[^1]["response"]!;
         Check((string?)final["status"] == status && (string?)final["id"] == (string?)events[0]["response"]!["id"] &&
             (string?)final["model"] == "test", "response identity");
-        Check(complete ? (int?)final["usage"]?["total_tokens"] == 12 : final["usage"] is null, "usage");
+        Check(status == "failed" ? final["usage"] is null : (int?)final["usage"]?["total_tokens"] == 12, "usage");
         JsonArray output = final["output"]!.AsArray();
         return (events, output, calls);
     }
 
-    private static async Task CheckFailureAsync(string stream, bool startedText) {
-        var (events, output, calls) = await ReadAsync(Request(), stream, "failed");
+    private static async Task CheckFailureAsync(
+        string stream,
+        bool startedText,
+        JsonObject? request = null) {
+        var (events, output, calls) = await ReadAsync(request ?? Request(), stream, "failed");
         string[] types = events.Select(e => (string)e["type"]!).ToArray();
         JsonNode final = events[^1]["response"]!;
         Check(calls.Count == 0, "no callback on failure");
@@ -192,35 +245,50 @@ internal static class ToolStreamTests {
     private static async Task<JsonArray> CheckSuccessAsync(
         JsonObject request,
         string stream,
+        string? expectedText,
         params string[] ids) {
         var (events, output, calls) = await ReadAsync(request, stream, "completed");
         Check(calls.Select(c => (string)c["call_id"]!).SequenceEqual(ids), "published calls");
-        Check(events.Length == (ids.Length == 0 ? 8 : 2 + 4 * ids.Length), "event count");
-        Check(output.Count == Math.Max(1, ids.Length) &&
+        int offset = expectedText is null ? 0 : 1;
+        Check(output.Count == offset + ids.Length &&
             output.Select(i => (string)i!["id"]!).Distinct().Count() == output.Count,
             "distinct output items");
+        int cursor = 1;
         for (int index = 0; index < output.Count; index++) {
             JsonNode item = output[index]!;
-            JsonObject[] part = events[1..^1].Where(e => (int)e["output_index"]! == index).ToArray();
+            int start = cursor;
+            while (cursor < events.Length - 1 && (int)events[cursor]["output_index"]! == index) {
+                cursor++;
+            }
+            JsonObject[] part = events[start..cursor];
+            Check(part.Length >= 2, "contiguous output indexes");
             Check(!string.IsNullOrWhiteSpace((string?)item["id"]) &&
                 (string?)part[0]["type"] == "response.output_item.added" &&
                 (string?)part[0]["item"]!["id"] == (string?)item["id"] &&
                 part[1..^1].All(e => (string?)e["item_id"] == (string?)item["id"]) &&
                 (string?)part[^1]["type"] == "response.output_item.done" &&
                 JsonNode.DeepEquals(part[^1]["item"], item), "item identity and index");
-            if (ids.Length == 0) {
-                Check((string?)item["type"] == "message" && part.Length == 6 &&
-                    (string?)part[2]["type"] == "response.output_text.delta" &&
-                    (string?)part[2]["delta"] == (string?)item["content"]![0]!["text"], "one message");
+            if (index < offset) {
+                Check((string?)item["type"] == "message" && part.Length >= 6 &&
+                    (string?)part[1]["type"] == "response.content_part.added" &&
+                    (string?)part[^3]["type"] == "response.output_text.done" &&
+                    (string?)part[^2]["type"] == "response.content_part.done", "message events");
+                JsonObject[] deltas = part[2..^3];
+                Check(deltas.All(e => (string?)e["type"] == "response.output_text.delta") &&
+                    string.Concat(deltas.Select(e => (string)e["delta"]!)) == expectedText &&
+                    (string?)part[^3]["text"] == expectedText &&
+                    (string?)item["content"]![0]!["text"] == expectedText, "message text once");
             } else {
-                Check((string?)item["type"] == "function_call" && (string?)item["call_id"] == ids[index] &&
-                    JsonNode.DeepEquals(calls[index], item) &&
+                int callIndex = index - offset;
+                Check((string?)item["type"] == "function_call" && (string?)item["call_id"] == ids[callIndex] &&
+                    JsonNode.DeepEquals(calls[callIndex], item) &&
                     part.Length == 4 && (string?)part[1]["type"] == "response.function_call_arguments.delta" &&
                     (string?)part[1]["delta"] == (string?)item["arguments"] &&
                     (string?)part[2]["type"] == "response.function_call_arguments.done" &&
                     (string?)part[2]["arguments"] == (string?)item["arguments"], "one complete call per index");
             }
         }
+        Check(cursor == events.Length - 1, "no extra events");
         return output;
     }
 }

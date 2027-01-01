@@ -156,9 +156,7 @@ internal sealed class ChatStream(
     }
 
     private async Task ForwardTextAsync(string part, CancellationToken cancellation) {
-        if (calls.Count != 0) {
-            throw UpstreamError();
-        }
+        // непустой текст занимает первый элемент, команды еще не переданы клиенту
         SpendOutputBytes(part);
         if (text.Length == 0) {
             JsonObject start = Message("in_progress", new JsonArray());
@@ -170,7 +168,7 @@ internal sealed class ChatStream(
     }
 
     private void AppendCall(JsonObject fragment) {
-        if (text.Length != 0 || request.ToolChoice == "none") {
+        if (request.ToolChoice == "none") {
             throw UpstreamError();
         }
         int index = fragment["index"]?.GetValue<int>() ?? throw UpstreamError();
@@ -208,13 +206,13 @@ internal sealed class ChatStream(
 
     private async Task CompleteAsync(CancellationToken cancellation) {
         if (finish == "length") {
-            IReadOnlyList<JsonObject> output = text.Length == 0
+            IReadOnlyList<JsonObject> partialOutput = text.Length == 0
                 ? []
                 : [await CompleteTextAsync("incomplete", cancellation)];
-            await reply.CompleteAsync("incomplete", output, usage, cancellation);
+            await reply.CompleteAsync("incomplete", partialOutput, usage, cancellation);
             return;
         }
-        if (finish == "stop" && text.Length != 0 && request.ToolChoice != "required") {
+        if (finish == "stop" && calls.Count == 0 && text.Length != 0 && request.ToolChoice != "required") {
             JsonObject message = await CompleteTextAsync("completed", cancellation);
             await reply.CompleteAsync("completed", [message], usage, cancellation);
             return;
@@ -223,9 +221,26 @@ internal sealed class ChatStream(
             throw UpstreamError();
         }
 
-        // проверяем всю группу до передачи первой команды
+        List<JsonObject> output = ValidateCalls(cancellation);
+        int firstCall = 0;
+        if (text.Length != 0) {
+            // даже если аргументы пришли раньше текста, у сообщения уже есть индекс 0
+            JsonObject message = await CompleteTextAsync("completed", cancellation);
+            output.Insert(0, message);
+            firstCall = 1;
+        }
+        for (int index = firstCall; index < output.Count; index++) {
+            cancellation.ThrowIfCancellationRequested();
+            onCall?.Invoke(output[index]);
+            await SendCallAsync(index, output[index], cancellation);
+        }
+        await reply.CompleteAsync("completed", output, usage, cancellation);
+    }
+
+    // проверяем всю группу до передачи первой команды
+    private List<JsonObject> ValidateCalls(CancellationToken cancellation) {
         var unique = new HashSet<string>(StringComparer.Ordinal);
-        var outputCalls = new List<JsonObject>(calls.Count);
+        var outputCalls = new List<JsonObject>(calls.Count + 1);
         for (int index = 0; index < calls.Count; index++) {
             cancellation.ThrowIfCancellationRequested();
             if (!calls.TryGetValue(index, out FunctionParts? call) || !unique.Add(call.Id.ToString())) {
@@ -233,12 +248,7 @@ internal sealed class ChatStream(
             }
             outputCalls.Add(BuildItem(call, cancellation));
         }
-        for (int index = 0; index < outputCalls.Count; index++) {
-            cancellation.ThrowIfCancellationRequested();
-            onCall?.Invoke(outputCalls[index]);
-            await SendCallAsync(index, outputCalls[index], cancellation);
-        }
-        await reply.CompleteAsync("completed", outputCalls, usage, cancellation);
+        return outputCalls;
     }
 
     private async Task<JsonObject> CompleteTextAsync(string status, CancellationToken cancellation) {

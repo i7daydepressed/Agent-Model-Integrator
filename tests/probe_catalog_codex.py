@@ -176,7 +176,8 @@ class Rpc:
                 if item.get("type") == "agentMessage":
                     texts.append(item.get("text"))
             if event.get("method") == "turn/completed" and params["turn"]["id"] == turn["id"]:
-                require(params["turn"]["status"] == "completed" and texts == [reply], "Turn result")
+                expected = reply if isinstance(reply, list) else [reply]
+                require(params["turn"]["status"] == "completed" and texts == expected, "Turn result")
                 return
 
 
@@ -233,7 +234,8 @@ def cli(command, options, slug, effort, marker, reply):
         item = event.get("item", {})
         if event.get("type") == "item.completed" and item.get("type") == "agent_message":
             texts.append(item.get("text"))
-    require(texts == [reply], "CLI reply")
+    expected = reply if isinstance(reply, list) else [reply]
+    require(texts == expected, "CLI reply")
 
 
 def probe(dll, binary):
@@ -331,10 +333,19 @@ def probe_studio(dll, binary):
                                if note["method"] == "thread/tokenUsage/updated"]
                     require(windows and windows[-1] == expected_window, "Окно Codex для " + model)
                     cli(command, options, slug, "none", marker, mock.reply[model])
+
+                sber.mode = "codex-mixed"
+                slug = aliases[check_sber.SBER708]
+                marker = check_sber.marker(sber) + " mixed"
+                replies = [check_sber.PREFACE, sber.reply[check_sber.SBER708]]
+                before = len(sber.calls)
+                client.turn(options["cwd"], slug, "none", marker, replies)
+                require(len(sber.calls) == before + 2, "Повтор поиска в app-server")
+                cli(command, options, slug, "none", marker, replies)
             require(cloud.calls == [(MODEL, "codex", 0)] * 2, "Cloud.ru studio calls")
-            require(sber.calls == [(model, "codex", 0) for model in (*check_sber.SBER_MODELS, check_sber.OMNI) for _ in range(2)],
-                    "Sber studio calls")
-            return dict(visible=len(aliases), app_server_turns=4, cli_turns=4,
+            initial = [(model, "codex", 0) for model in (*check_sber.SBER_MODELS, check_sber.OMNI) for _ in range(2)]
+            require(sber.calls == initial + [(check_sber.SBER708, "codex-mixed", 0)] * 4, "Sber studio calls")
+            return dict(visible=len(aliases), app_server_turns=5, cli_turns=5, mixed_turns=2,
                         cloud_posts=len(cloud.calls), sber_posts=len(sber.calls))
 
 

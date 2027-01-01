@@ -25,6 +25,7 @@ TOOL = dict(type="function", name="echo", description="Synthetic integer echo",
             parameters=dict(type="object", properties={"n": {"type": "integer"}},
                             required=["n"], additionalProperties=False))
 CALL = "synthetic-call"
+PREFACE = "before-call"
 
 
 def marker(mock):
@@ -113,7 +114,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
             return data
         if hasattr(mock, "excluded"):
             require(mock.excluded not in json.dumps(data), "Личная заметка отправлена модели")
-        if mock.mode == "codex":
+        if mock.mode in ("codex", "codex-mixed"):
             messages = json.dumps(data["messages"])
             require(marker(mock) in messages and marker(mock.other) not in messages, "Провайдер получил чужой ход")
             if hasattr(mock, "expected_markers"):
@@ -123,7 +124,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
             return data
         require(data.get("stream_options") == {"include_usage": True} and data.get("max_tokens") == 64,
                 "Параметры ответа или статистики")
-        optional = {"tools", "tool_choice"} if mock.mode in ("tool", "tool-result", "bad-tool", "partial-tool") else set()
+        tool_modes = ("tool", "tool-result", "bad-tool", "partial-tool", "mixed", "mixed-result")
+        optional = {"tools", "tool_choice"} if mock.mode in tool_modes else set()
         if mock.mode == "tool" and mock.provider == "sber":
             optional.add("parallel_tool_calls")
             require(data.get("parallel_tool_calls") is False, "Не передан запрет параллельных вызовов")
@@ -140,14 +142,17 @@ class Provider(http.server.BaseHTTPRequestHandler):
                     tools[0]["function"]["name"] == TOOL["name"] and
                     tools[0]["function"]["parameters"] == TOOL["parameters"], "Описание функции")
             require(data["tool_choice"] == "auto", "Режим выбора функции")
-        if mock.mode == "tool-result":
+        if mock.mode in ("tool-result", "mixed-result"):
             previous, result = messages[-2:]
             call, = previous["tool_calls"]
             require(previous["role"] == "assistant" and call["id"] == CALL and
                     call["function"]["name"] == TOOL["name"] and json.loads(call["function"]["arguments"]) == {"n": 1}
                     and result == dict(role="tool", tool_call_id=CALL, content="1"),
                     "Связь результата функции с вызовом")
-            if mock.provider == "sber":
+            if mock.mode == "mixed-result":
+                require(previous.get("content") == PREFACE and messages[-3]["role"] == "user",
+                        "Текст и вызов должны вернуться одной репликой")
+            elif mock.provider == "sber":
                 require(previous.get("content") == "", "Пустой content вызова Sber")
         return data
 
@@ -181,6 +186,29 @@ class Provider(http.server.BaseHTTPRequestHandler):
             usage["total_tokens"] += 1
         self.event(dict(choices=[], usage=usage))
 
+    def mixed_search(self, data):
+        # клиент ищет учебную функцию в изолированном профиле
+        model = data["model"]
+        messages = data["messages"]
+        arguments = dict(query="ami_test_fixture_echo", limit=1)
+        if messages[-1]["role"] != "tool":
+            require(any(t["function"]["name"] == "tool_search" for t in data["tools"]), "Нет поиска функций")
+            function = dict(name="tool_search", arguments=json.dumps(arguments))
+            command = dict(index=0, id=CALL, type="function", function=function)
+            self.frame(model, dict(tool_calls=[command]))
+            self.frame(model, dict(content=PREFACE))
+            self.frame(model, {}, "tool_calls")
+            return
+
+        previous, result = messages[-2:]
+        command, = previous["tool_calls"]
+        require(previous["role"] == "assistant" and previous["content"] == PREFACE and
+                command["id"] == result["tool_call_id"] == CALL and command["function"]["name"] == "tool_search" and
+                json.loads(command["function"]["arguments"]) == arguments and isinstance(json.loads(result["content"]), list),
+                "Поиск не вернулся с текстом и исходным ID")
+        self.frame(model, dict(content=self.server.reply[model]))
+        self.frame(model, {}, "stop")
+
     def do_POST(self):
         self.authorize()
         mock = self.server
@@ -202,7 +230,14 @@ class Provider(http.server.BaseHTTPRequestHandler):
             self.json_reply(200, dict(error=PRIVATE))
             return
         self.begin(200, "text/event-stream")
-        if mode in ("tool", "bad-tool", "partial-tool"):
+        if mode == "codex-mixed":
+            self.mixed_search(data)
+        elif mode == "mixed":
+            function = dict(name="echo", arguments='{"n":1}')
+            command = dict(index=0, id=CALL, type="function", function=function)
+            self.frame(model, dict(content=PREFACE, tool_calls=[command]))
+            self.frame(model, {}, "tool_calls")
+        elif mode in ("tool", "bad-tool", "partial-tool"):
             first = dict(index=0, id=CALL, type="function", function=dict(name="echo", arguments='{"n":'))
             rest = dict(index=0, function=dict(arguments="1}" if mode == "tool" else "bad}"))
             self.frame(model, dict(role="assistant", tool_calls=[first]))
@@ -362,6 +397,27 @@ def call(service, mock, model, alias, *, tool=False, **options):
     return item
 
 
+def mixed_case(service, mock, model, alias, stream):
+    before, other = len(mock.calls), mock.other.connections
+    mock.mode = "mixed"
+    reply, events = response(service, payload(mock, alias, tools=[TOOL], stream=stream))
+    message, command = reply["output"]
+    require(reply["status"] == "completed" and reply["usage"]["total_tokens"] == 12 and
+            message["type"] == "message" and message["content"][0]["text"] == PREFACE and
+            command["type"] == "function_call" and command["call_id"] == CALL and command["name"] == "echo",
+            "Неполный смешанный ответ")
+    if stream:
+        done = [row for row in events if row["type"] == "response.output_item.done"]
+        require([row["output_index"] for row in done] == [0, 1] and [row["item"] for row in done] == reply["output"],
+                "Итог расходится с элементами потока")
+    require(mock.calls[before:] == [(model, "mixed", mock.cached)] and mock.other.connections == other,
+            "Смешанный ответ вызвал повтор или смену получателя")
+    mock.mode = "mixed-result"
+    history = [dict(role="user", content=marker(mock)), message, command,
+               dict(type="function_call_output", call_id=command["call_id"], output="1")]
+    call(service, mock, model, alias, input=history, tools=[TOOL], stream=stream)
+
+
 def success_cases(service, mock, model, alias):
     mock.mode = "text"
     mock.cached = 0
@@ -518,6 +574,12 @@ def run(dll):
             success_cases(service, cloud, MODEL, ALIAS)
             for model in SBER_MODELS:
                 success_cases(service, sber, model, aliases[model])
+            service.command("minute")
+            for stream in (True, False):
+                mixed_case(service, cloud, MODEL, ALIAS, stream)
+                mixed_case(service, sber, SBER708, aliases[SBER708], stream)
+            cloud.mode = sber.mode = "text"
+            print("PASS  Cloud.ru и Sber — текст, функция и следующий ход в SSE и JSON")
             errors(service, cloud, sber, aliases)
             cancellation(service, cloud, sber, aliases)
         reads = cloud.reads, sber.reads
