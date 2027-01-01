@@ -71,7 +71,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
             self.json_reply(mock.issue, dict(error=dict(message=PRIVATE, code="invalid_api_key"), key=mock.key))
             return
         self.json_reply(200, dict(object="list", data=[
-            dict(id=identifier, object="model", owned_by=mock.provider) for identifier in mock.models
+            dict(id=identifier, object="model", owned_by=mock.provider,
+                 **getattr(mock, "metadata", {}).get(identifier, {})) for identifier in mock.models
         ]))
 
     def pause(self):

@@ -13,8 +13,8 @@ from xml.parsers.expat import ExpatError
 
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP_ID = "local.ami.desktop"
-BUNDLE_VERSION = "26.0.1"
-BUILD = "0.2.0-dev.024.4.1"
+BUNDLE_VERSION = "26.0.2"
+BUILD = "0.2.0-dev.024.4.2"
 
 
 def publish(project, output, *, local_keychain=False):

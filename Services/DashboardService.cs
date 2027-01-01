@@ -200,6 +200,7 @@ internal sealed class DashboardService(ManagedConnection connection, ResponseSer
             }
             if (searching && !row.Model.Id.Contains(query, StringComparison.OrdinalIgnoreCase) &&
                 !row.Model.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                !row.MenuName.Contains(query, StringComparison.OrdinalIgnoreCase) &&
                 !note.Contains(query, StringComparison.OrdinalIgnoreCase)) {
                 continue;
             }
@@ -266,6 +267,6 @@ internal sealed class DashboardService(ManagedConnection connection, ResponseSer
         }
         return new DashboardModel(entry.Model.Id, entry.Model.DisplayName, available, entry.Verified,
             activity?.AnsweredAt, activity?.Error, activity?.RetryAt, saved, token, suspended, entry.UnavailableReason,
-            ProbeEffort(entry), registry.LastCheck(entry.Identity), settings);
+            ProbeEffort(entry), registry.LastCheck(entry.Identity), settings, entry.Model.SharedName);
     }
 }

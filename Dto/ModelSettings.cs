@@ -10,7 +10,10 @@ internal sealed record ModelSettings(
     string Mode,
     bool Enabled = true,
     string[]? Applications = null,
-    string Note = "") {
+    string Note = "",
+    string MenuName = "",
+    bool ShowProvider = true) {
+    public const int MaxMenuName = 64;
     public const int MaxNote = 512;
 
     // старые настройки выдавались только адаптеру Codex
@@ -20,15 +23,22 @@ internal sealed record ModelSettings(
     public bool Equals(ModelSettings? other) =>
         other is not null && (Window, Threshold, Mode, Enabled, Note) ==
             (other.Window, other.Threshold, other.Mode, other.Enabled, other.Note) &&
+        MenuName == other.MenuName && ShowProvider == other.ShowProvider &&
         (Applications ?? [DashboardApplication.Codex]).SequenceEqual(other.Applications ?? [DashboardApplication.Codex]);
 
-    public override int GetHashCode() => HashCode.Combine(Window, Threshold, Mode, Enabled, Note);
+    public override int GetHashCode() => HashCode.Combine(Window, Threshold, Mode, Enabled, Note, MenuName, ShowProvider);
 
     public const int ContextPercent = 95;
     public static int Effective(int window) => (int)((long)window * ContextPercent / 100);
 
+    public static bool ValidMenuName(string? value) {
+        return value is { Length: <= MaxMenuName } && !value.Any(c => char.IsControl(c) ||
+            char.GetUnicodeCategory(c) is System.Globalization.UnicodeCategory.Format or
+                System.Globalization.UnicodeCategory.LineSeparator or System.Globalization.UnicodeCategory.ParagraphSeparator);
+    }
+
     public bool IsValid() {
-        return Note is { Length: <= MaxNote } && !Note.Contains('\0') &&
+        return ValidMenuName(MenuName) && Note is { Length: <= MaxNote } && !Note.Contains('\0') &&
             (Applications is null || Applications.Length <= 64 &&
                 Applications.All(id => id is { Length: > 0 and <= 64 } &&
                     id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) &&

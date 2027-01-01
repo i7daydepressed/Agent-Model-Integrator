@@ -20,7 +20,9 @@ internal sealed class ProbePanel : StackPanel {
         DashboardProbe? probe = model.Probe;
         var rows = new StackPanel { Spacing = 9 };
         void Row(string field, string value, IBrush? color = null, bool strong = false) {
-            var content = Label(value, 13, color ?? Ink, strong);
+            TextBlock content = field is "Модель" or "ID модели"
+                ? Selectable(value, 13, Ink)
+                : Label(value, 13, color ?? Ink, strong);
             Grid.SetColumn(content, 1);
             rows.Children.Add(new Grid {
                 ColumnDefinitions = new ColumnDefinitions("145,*"),
@@ -51,7 +53,7 @@ internal sealed class ProbePanel : StackPanel {
         Children.Add(Label("История чата и инструменты не передаются. Выбор модели в Codex сохранится.", 13, Muted));
         submit = ActionButton(probe is null ? "Отправить запрос" : "Повторить запрос", () => send(model.Token!));
         submit.Classes.Add("accent");
-        back = ActionButton(probe is null ? "Отмена" : "К списку моделей", close);
+        back = ActionButton(probe is null ? "Отмена" : "К настройкам", close);
         Children.Add(new StackPanel {
             Orientation = Orientation.Horizontal,
             Spacing = 10,

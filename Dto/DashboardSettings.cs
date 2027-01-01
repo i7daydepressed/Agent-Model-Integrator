@@ -5,4 +5,5 @@ internal sealed record DashboardSettings(
     int? Maximum,
     bool Custom,
     bool NeedsMode,
-    bool CanUseTools);
+    bool CanUseTools,
+    bool TextOnly);

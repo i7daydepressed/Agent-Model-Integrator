@@ -25,7 +25,7 @@ from check_service import ALIAS, MODEL, request, require
 PROVIDER_FIELDS = {"id", "name", "status", "refreshedAt", "deferred", "keyRejected", "models", "total",
                    "view", "pages", "matches", "unknownCount", "unavailableCount", "batchToken"}
 MODEL_FIELDS = {"id", "name", "available", "verified", "answeredAt", "error", "retryAt", "search", "token",
-                "suspended", "unavailableReason", "probeEffort", "probe", "settings"}
+                "suspended", "unavailableReason", "probeEffort", "probe", "settings", "sharedName"}
 
 
 def utc(value):
@@ -861,6 +861,7 @@ def publication(dll, root):
     with check_sber.providers() as (cloud, sber), check_sber.providers() as (third, other):
         third.key = "fixture-custom-one"
         third.models = tuple(f"demo-{n:03d}" for n in range(131))
+        third.metadata = {key: dict(display_name="Same title") for key in (model, "demo-099")}
         third.reply[model] = "67"
         third.expected_model = model
         third.excluded = private
@@ -869,6 +870,10 @@ def publication(dll, root):
             initial = control.command()
             current = card(initial, user, model)["settings"]["current"]
             require(not current["enabled"] and current["mode"] == "tools" and not menu(), "Начальный выбор")
+            require(current["showProvider"] and not current["menuName"], "Исходная подпись")
+            require(card(initial, user, model)["sharedName"], "Совпадение с моделью на другой странице")
+            other_page = control.view(provider=user, query="demo-099")
+            require(card(other_page, user, "demo-099")["sharedName"], "Поиск скрыл совпадающее имя")
             other_models = service.catalog()["models"]
             found = control.view(provider=user, query="demo-00")
             batch(initial, True, "stale")
@@ -876,17 +881,38 @@ def publication(dll, root):
             require(len(menu()) == 10, "Включение только найденных по всем страницам")
             page = batch(control.view(provider=user), True)
             require(len(menu()) == 131 and entry(page, user)["pages"] == 27, "Выбор 131 модели")
+            titles = {row["display_name"] for row in service.catalog()["models"]}
+            require({"Demo · demo-000", "Demo · demo-099"} <= titles, "Нужны различимые подписи у разных ID")
+            page = save(page, menuName="Short", showProvider=False)
+            another = card(page, user, "demo-001")
+            value = dict(another["settings"]["current"], menuName="Short", showProvider=False)
+            page = control.command("model-" + another["token"] + "-" + json.dumps(value))
+            pair = {row["slug"]: row["display_name"] for row in service.catalog()["models"]
+                    if row["display_name"].startswith("Short")}
+            require(set(pair.values()) == {"Short", "Short · 2"} and len(pair) == 2, "Повтор личного имени")
+            page = save(page, menuName="", showProvider=True)
             file = state / "model-settings.json"
+            before_failure = service.catalog()["models"]
             file.chmod(0o644)
             try:
                 batch(page, False, "failed")
-                require(len(menu()) == 131, "Частичная запись при ошибке")
+                require(service.catalog()["models"] == before_failure, "Частичная запись при ошибке")
             finally:
                 file.chmod(0o600)
             page = batch(control.command(), False)
             require(not menu() and service.catalog()["models"] == other_models, "Затронут соседний провайдер")
             page = save(page, enabled=True, note=private, window=8192, threshold=5000)
             slug, = menu()
+            require(slug in pair, "Подпись изменила маршрут")
+            page = save(page, menuName="Короткое имя", showProvider=False)
+            def title():
+                return next(row["display_name"] for row in service.catalog()["models"] if row["slug"] == slug)
+            require(title() == "Короткое имя", "Скрытие провайдера")
+            page = control.view(provider=user, query="короткое")
+            require(list(cards(page, user)) == [model], "Поиск личной подписи")
+            page = save(page, menuName="", showProvider=True)
+            require(title() == "Demo · demo-000", "Возврат исходного имени")
+            page = control.view(provider=user)
             page = control.toggle(card(page, user, model), True)
             require(card(page, user, model)["search"], "Нет разрешения Exa")
             page = save(page, applications=[])
@@ -901,12 +927,14 @@ def publication(dll, root):
             require(list(cards(page, user)) == [model], "Поиск по заметке вместе с фильтрами")
             with request(service.port, service.route + "/catalog") as result:
                 require(private not in result.read().decode(), "Заметка в каталоге")
+            page = save(page, menuName="Демо")
             check_sber.call(service, third, model, slug)
         with check_catalog.catalog_service(dll, state, cloud, sber, "studio", third=third) as service:
             control = Control(service, cloud, sber, third)
             page = control.view(provider=user, withNotes=True)
             current = card(page, user, model)["settings"]["current"]
             require(menu() == {slug} and current["threshold"] == 5000 and current["note"] == private, "Перезапуск")
+            require(title() == "Demo · Демо" and current["menuName"] == "Демо", "Имя после перезапуска")
             page = save(page, note="")
             require(entry(page, user)["matches"] == 0 and menu() == {slug}, "Очистка заметки")
     print("PASS  131 модель, фильтры, общий и адресный выбор, отзыв, отказ записи, заметка и перезапуск")

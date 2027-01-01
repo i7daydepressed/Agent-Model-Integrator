@@ -27,7 +27,11 @@ internal sealed class StatusWindow : Window {
     private KeyClient? keyClient;
     private int generation;
     internal KeyWindow? Editor { get; private set; }
+    // у списка, формы и результата проверки свое положение прокрутки
+    private readonly Decorator page = new();
     private readonly ScrollViewer scroll = new();
+    private readonly ScrollViewer settingsScroll = new();
+    private readonly ScrollViewer probeScroll = new();
     private readonly ProfilePanel profiles;
     private readonly DashboardPanel dashboard;
     private readonly AboutPanel about;
@@ -38,7 +42,7 @@ internal sealed class StatusWindow : Window {
     private bool loading;
     private bool probing;
     private ProbePanel? pendingCheck;
-    private ModelSettingsPanel? modelEditor;
+    private ModelDetailsPanel? modelEditor;
     private ServiceStatus? previous;
     public bool AllowClose { get; set; }
 
@@ -52,7 +56,7 @@ internal sealed class StatusWindow : Window {
         this.service = service;
         profiles = new ProfilePanel(() => service.Status);
         profiles.ProfilesChanged += UpdateProfiles;
-        dashboard = new DashboardPanel(command => _ = ChangeAsync(command), ConfirmAccess, ShowSettings);
+        dashboard = new DashboardPanel(command => _ = ChangeAsync(command), ShowSettings);
         Title = "Agent Model Integrator";
         Icon = icon;
         Width = 900;
@@ -169,7 +173,7 @@ internal sealed class StatusWindow : Window {
         DockPanel.SetDock(header, Dock.Top);
         var main = new DockPanel {
             Margin = new Thickness(25, 26, 23, 20),
-            Children = { header, scroll }
+            Children = { header, page }
         };
         Grid.SetColumn(main, 1);
         return new Grid {
@@ -266,7 +270,7 @@ internal sealed class StatusWindow : Window {
         } else {
             client?.Revoke();
         }
-        if (pendingCheck is null) {
+        if (pendingCheck is null && modelEditor is null) {
             detail.Text = Description(service.Status);
         }
     }
@@ -290,25 +294,36 @@ internal sealed class StatusWindow : Window {
             sections[i].Background = i == index ? Selected : Brushes.Transparent;
         }
         title.Text = index switch { 1 => "Профили Codex", 2 => "О программе", _ => "Подключения" };
-        scroll.Content = pages[index];
-        scroll.Offset = Vector.Zero;
+        settingsScroll.Content = probeScroll.Content = null;
+        if (scroll.Content != pages[index]) {
+            scroll.Content = pages[index];
+            scroll.Offset = Vector.Zero;
+        }
+        page.Child = scroll;
         if (section == 1) {
             UpdateProfiles();
-
         }
         UpdateActions();
     }
 
     private void ShowSettings(DashboardProvider provider, DashboardModel model) {
-        if (working || model.Token is null || model.Settings is null) {
+        if (working) {
             return;
         }
+        modelEditor = new ModelDetailsPanel(provider, model, service.Status.Dashboard?.SearchLinked == true,
+            command => _ = ChangeAsync(command), ConfirmAccess, () => Select(0));
+        settingsScroll.Content = modelEditor;
+        settingsScroll.Offset = Vector.Zero;
+        ReturnToSettings();
+    }
+
+    private void ReturnToSettings() {
+        pendingCheck = null;
+        probeScroll.Content = null;
         notice.Text = "";
         title.Text = "Настройки модели";
-        detail.Text = model.Settings.Custom ? "Для этой модели сохранены ваши настройки." : "Изменения вступят в силу после сохранения.";
-        modelEditor = new ModelSettingsPanel(provider, model, command => _ = ChangeAsync(command), () => Select(0));
-        scroll.Content = modelEditor;
-        scroll.Offset = Vector.Zero;
+        detail.Text = "Проверка доступа и разрешение Exa действуют отдельно от кнопки «Сохранить».";
+        page.Child = settingsScroll;
         UpdateActions();
     }
 
@@ -326,9 +341,10 @@ internal sealed class StatusWindow : Window {
         detail.Text = model.Probe is null
             ? "AMI отправит один короткий запрос. Провайдер может взять плату за запрос и ответ."
             : "Результат хранится до выхода из AMI. Повторный запрос может быть платным.";
-        pendingCheck = new ProbePanel(provider, model, token => _ = ChangeAsync("probe-" + token), () => Select(0));
-        scroll.Content = pendingCheck;
-        scroll.Offset = Vector.Zero;
+        pendingCheck = new ProbePanel(provider, model, token => _ = ChangeAsync("probe-" + token), ReturnToSettings);
+        probeScroll.Content = pendingCheck;
+        probeScroll.Offset = Vector.Zero;
+        page.Child = probeScroll;
     }
 
     private void RefreshProbe(DashboardSnapshot? snapshot) {
@@ -388,9 +404,15 @@ internal sealed class StatusWindow : Window {
         UpdateActions();
         bool success = await service.RequestAsync(command);
         bool wasProbe = probing;
+        string? outcome = service.Status.Dashboard?.Outcome;
+        if (modelEditor is not null && (wasProbe || command.StartsWith("exa-", StringComparison.Ordinal) ||
+            outcome == "failed") && (outcome == "stale" || service.Status.Dashboard is not { } snapshot ||
+            !modelEditor.Refresh(snapshot, afterCommand: true))) {
+            Select(0);
+            outcome = "stale";
+        }
         working = loading = probing = false;
         UpdateStatus(service.Status, service.HasSession);
-        string? outcome = service.Status.Dashboard?.Outcome;
         if (command.StartsWith("model-", StringComparison.Ordinal) || command.StartsWith("batch-", StringComparison.Ordinal)) {
             if (modelEditor is not null && outcome is "ok" or "stale") {
                 Select(0);
@@ -441,6 +463,13 @@ internal sealed class StatusWindow : Window {
         if (section == 1 && previous?.State != current.State) {
             UpdateProfiles();
         }
+        // при опросе обновляем статус в карточке, сохраняя поля и привязку к исходной строке
+        if (!working && modelEditor is not null && current.Dashboard is { } snapshot && previous?.Dashboard != snapshot &&
+            !modelEditor.Refresh(snapshot, afterCommand: false)) {
+            Select(0);
+            notice.Foreground = Warning;
+            notice.Text = "Список изменился. Выберите модель заново.";
+        }
         RefreshProbe(current.Dashboard);
         if (pendingCheck is null && modelEditor is null) {
             detail.Text = Description(current);
@@ -464,7 +493,7 @@ internal sealed class StatusWindow : Window {
             return section switch {
                 1 => "Путь к файлу можно выделить мышью и скопировать.",
                 _ when current.Configured == false => "В разделе «Ключи» укажите ключ или добавьте своего провайдера.",
-                _ => "Включите модели и полностью перезапустите Codex. «Разрешить Exa» сохраняет согласие на передачу поисковых строк с данными чата в Exa без подтверждения каждой отправки."
+                _ => "Включите нужные модели. Чтобы обновить меню, полностью перезапустите Codex."
             };
         }
         return current.State switch {

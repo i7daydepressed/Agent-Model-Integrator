@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -10,7 +9,6 @@ namespace Ami.Codex;
 
 internal sealed class CodexModelCatalogAdapter {
     private const string Cloud = "cloudru";
-    private const string Sber = "sber";
     private const string AliasPrefix = "ami-";
     private const int CloudContext = 1000000;
     private const int ContextPercent = ModelSettings.ContextPercent;
@@ -57,6 +55,8 @@ internal sealed class CodexModelCatalogAdapter {
         var identifiers = new List<object>();
         var identities = new HashSet<ModelIdentity>();
         var aliases = new HashSet<string>(StringComparer.Ordinal);
+        var labels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var numbers = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (CatalogModel entry in models) {
             if (entry.UnavailableReason is not null || entry.Model.UnavailableReason is not null) {
                 continue;
@@ -67,7 +67,16 @@ internal sealed class CodexModelCatalogAdapter {
                 throw new InvalidDataException();
             }
 
-            entries.Add(BuildEntry(entry, alias, entries.Count, compactAt));
+            ProviderModel model = entry.Model;
+            string title = CodexModelLabel.Format(entry.Identity.ProviderId, entry.ProviderName, model.Id,
+                model.DisplayName, model.SharedName, model.TextOnly, entry.MenuName, entry.ShowProvider);
+            string label = title;
+            int number = numbers.GetValueOrDefault(title, 1);
+            while (!labels.Add(label)) {
+                label = $"{title} · {++number}";
+            }
+            numbers[title] = number;
+            entries.Add(BuildEntry(entry, alias, label, entries.Count, compactAt));
             identifiers.Add(new { id = alias, @object = "model", owned_by = entry.Identity.ProviderId });
         }
 
@@ -75,11 +84,8 @@ internal sealed class CodexModelCatalogAdapter {
         return JsonSerializer.SerializeToUtf8Bytes(new { models = entries, @object = "list", data = identifiers }, options);
     }
 
-    private object BuildEntry(CatalogModel entry, string alias, int priority, int? compactAt) {
+    private object BuildEntry(CatalogModel entry, string alias, string displayName, int priority, int? compactAt) {
         ProviderModel model = entry.Model;
-        string provider = ProviderLabel(entry);
-        string label = SafeLabel(model.DisplayName, SafeLabel(model.Id, "Модель"));
-        string displayName = provider + " · " + label + (model.TextOnly ? " · только текст" : "");
         string[] efforts = NormalizeEfforts(model.Efforts);
         var levels = efforts.Select(effort => new { effort, description = EffortLabel(effort) }).ToArray();
 
@@ -142,23 +148,6 @@ internal sealed class CodexModelCatalogAdapter {
         }
 
         return EffortOrder.Where(provided.Contains).ToArray();
-    }
-
-    private static string ProviderLabel(CatalogModel entry) => entry.Identity.ProviderId switch {
-        Cloud => "Cloud.ru",
-        Sber => "Sber AI Studio",
-        _ => SafeLabel(entry.ProviderName, "Провайдер")
-    };
-
-    private static string SafeLabel(string? value, string fallback) {
-        string label = value?.Trim() ?? "";
-        if (label.Length is 0 or > 160 || label.Any(character =>
-            char.IsControl(character) || char.GetUnicodeCategory(character) is
-                UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)) {
-            return fallback;
-        }
-
-        return label;
     }
 
     private static string EffortLabel(string effort) => effort switch {

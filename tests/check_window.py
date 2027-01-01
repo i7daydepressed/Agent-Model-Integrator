@@ -27,7 +27,7 @@ def custom_flow(root, dll, state, child, third, other, expect, advance):
         return row
 
     def chat(service, binary, folder, wanted=None):
-        entry, = [row for row in service.catalog()["models"] if row["display_name"].startswith("Учебный API · ")]
+        entry, = [row for row in service.catalog()["models"] if row["display_name"] == "Проба"]
         slug = entry["slug"]
         require(slug != ALIAS and (wanted is None or slug == wanted), "Уникальная стабильная модель")
         if not binary.is_file() or not Path(probe.SANDBOX).is_file():
@@ -36,7 +36,7 @@ def custom_flow(root, dll, state, child, third, other, expect, advance):
             return slug
         options = probe.profile(folder, service)
         with probe.app(probe.sandbox(binary.resolve(), folder, service.port), options) as client:
-            require(client.models()[slug][1:] == ("none", ("none",)), "Выбор effort")
+            require(client.models()[slug] == ("Проба", "none", ("none",)), "Имя без провайдера и выбор effort")
             client.turn(options["cwd"], slug, "none", marker(third) + " synthetic", "67")
         print("PASS  Подключённый из окна API ответил в Codex · " + folder.name)
         return slug
@@ -49,7 +49,7 @@ def custom_flow(root, dll, state, child, third, other, expect, advance):
     identifier = row["provider_id"]
     require(row["status"] == "ready" and row["models"][0]["id"] == MODEL and not third.calls and
             third.reads == 1 and other.connections == 0, "Получение каталога без генерации")
-    require(not any(m["display_name"].startswith("Учебный API · ") for m in child.catalog()["models"]),
+    require(not any(m["display_name"].startswith("Учебный API · ") or m["display_name"] == "Проба" for m in child.catalog()["models"]),
             "Новый каталог опубликован до выбора модели")
     advance()
     expect(b"custom-on")

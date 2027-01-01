@@ -130,14 +130,16 @@ internal sealed class ModelCatalogService : IDisposable {
         var models = new List<CatalogModel>(snapshot.Models.Count);
         foreach (ProviderModel source in snapshot.Models.Values) {
             var identity = new ModelIdentity(provider.Id, source.Id);
-            ProviderModel model = Apply(source, registry.Settings(identity));
+            ModelSettings? settings = registry.Settings(identity);
+            ProviderModel model = Apply(source, settings);
             string? reason = snapshot.Status switch {
                 CatalogStatus.Ready => model.UnavailableReason,
                 CatalogStatus.AccessDenied => "access_denied",
                 _ => "stale"
             };
             bool verified = reason is null && registry.AccessVerified(identity);
-            models.Add(new CatalogModel(identity, provider.DisplayName, model, reason, verified));
+            models.Add(new CatalogModel(identity, provider.DisplayName, model, reason, verified,
+                settings?.MenuName ?? "", settings?.ShowProvider ?? true));
         }
         return new(provider.Id, provider.DisplayName, snapshot.Status, models);
     }
@@ -221,8 +223,8 @@ internal sealed class ModelCatalogService : IDisposable {
                 mode = saved.Mode;
             }
             var current = new ModelSettings(model.ContextWindow, threshold, mode, enabled,
-                saved?.Applications, saved?.Note ?? "");
-            return new DashboardSettings(current, source.ContextWindow, saved is not null, unknown, tools);
+                saved?.Applications, saved?.Note ?? "", entry.MenuName, entry.ShowProvider);
+            return new DashboardSettings(current, source.ContextWindow, saved is not null, unknown, tools, source.TextOnly);
         }
     }
 
@@ -396,6 +398,21 @@ internal sealed class ModelCatalogService : IDisposable {
                 models.Add(model.Id, model);
             } else if (other with { Efforts = levels } != model || !other.Efforts.SequenceEqual(levels)) {
                 models[model.Id] = other with { UnavailableReason = "ambiguous_model" };
+            }
+        }
+        // сравниваем имена после объединения одинаковых ID и до фильтрации для приложений
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var shared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (ProviderModel model in models.Values) {
+            if (!names.Add(model.DisplayName.Trim())) {
+                shared.Add(model.DisplayName.Trim());
+            }
+        }
+        if (shared.Count > 0) {
+            foreach (ProviderModel model in models.Values.ToArray()) {
+                if (shared.Contains(model.DisplayName.Trim())) {
+                    models[model.Id] = model with { SharedName = true };
+                }
             }
         }
         return models;

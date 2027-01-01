@@ -5,4 +5,6 @@ internal sealed record CatalogModel(
     string ProviderName,
     ProviderModel Model,
     string? UnavailableReason,
-    bool Verified);
+    bool Verified,
+    string MenuName = "",
+    bool ShowProvider = true);

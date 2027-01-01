@@ -25,6 +25,19 @@ internal static class DashboardStyle {
         };
     }
 
+    public static SelectableTextBlock Selectable(string text, double size, IBrush color, bool strong = false) {
+        return new SelectableTextBlock {
+            Text = text,
+            FontSize = size,
+            FontWeight = strong ? FontWeight.SemiBold : FontWeight.Normal,
+            Foreground = color,
+            TextWrapping = TextWrapping.Wrap,
+            SelectionBrush = Selected,
+            SelectionForegroundBrush = Ink,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+    }
+
     public static Border Card(Control child) {
         return new Border {
             Child = child,

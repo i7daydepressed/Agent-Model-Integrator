@@ -14,6 +14,7 @@ internal sealed record DashboardModel(
     string? UnavailableReason,
     string? ProbeEffort,
     DashboardProbe? Probe,
-    DashboardSettings? Settings = null) {
+    DashboardSettings? Settings = null,
+    bool SharedName = false) {
     public const string ProbeQuestion = "Ответь только числом. Сколько будет 17 + 26?";
 }

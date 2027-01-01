@@ -12,6 +12,7 @@ internal sealed record ProviderModel(
     int? CompactAt = null,
     bool TextOnly = false,
     bool CustomSettings = false,
-    bool ToolsOmitted = false) {
+    bool ToolsOmitted = false,
+    bool SharedName = false) {
     public bool MayEnableTools => SupportsTools || CapabilitiesOmitted || ToolsOmitted;
 }
