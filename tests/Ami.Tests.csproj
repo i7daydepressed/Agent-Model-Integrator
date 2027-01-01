@@ -13,6 +13,7 @@
     <Compile Include="FailingWriteStream.cs" />
     <Compile Include="SingleByteStream.cs" />
     <Compile Include="StartedResponseFeature.cs" />
+    <Compile Include="ToolStreamTests.cs" />
     <Compile Include="UnitTests.cs" />
     <Compile Include="CatalogFixture.cs" />
     <Compile Include="QuotaClock.cs" />

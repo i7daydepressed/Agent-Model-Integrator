@@ -63,6 +63,7 @@ internal static class UnitTests {
         CheckNativeSearchLength();
         CheckSearchSources();
         await CheckRepliesAsync();
+        await ToolStreamTests.RunAsync();
         Console.WriteLine($"PASS: проверок .NET пройдено {passed}");
         return 0;
     }

@@ -41,6 +41,7 @@ tests/*
 !tests/FailingWriteStream.cs
 !tests/SingleByteStream.cs
 !tests/StartedResponseFeature.cs
+!tests/ToolStreamTests.cs
 !tests/UnitTests.cs
 !tests/ConnectionFixture.cs
 !tests/MemoryVault.cs

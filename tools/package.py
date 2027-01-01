@@ -219,6 +219,7 @@ FILES = (
     "tests/SearchClock.cs",
     "tests/SingleByteStream.cs",
     "tests/StartedResponseFeature.cs",
+    "tests/ToolStreamTests.cs",
     "tests/UnitTests.cs",
     "tests/ami_regression_cases.py",
     "tests/check_catalog.py",
