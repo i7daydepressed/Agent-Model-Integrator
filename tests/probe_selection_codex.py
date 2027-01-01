@@ -22,7 +22,7 @@ def send(client, thread, case, step, mock, raw, **choice):
             "Ошибочный получатель или количество запросов")
 
 
-def probe(dll, binary):
+def probe(dll, binary, successor=None):
     binary = binary.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="ami-selection-") as folder, studio.providers() as (cloud, sber):
         root = Path(folder).resolve()
@@ -34,6 +34,7 @@ def probe(dll, binary):
         with catalog_service(dll, root / "state", cloud, sber, only="studio") as service:
             aliases, _ = studio.catalog(service, cloud, sber)
             old_port, old_route = service.port, service.route
+            initial_build = service.initial["version"]
             options = profile(scratch, service)
             command = sandbox(binary, scratch, service.port)
             version = subprocess.run(command + ["--version"], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
@@ -63,7 +64,9 @@ def probe(dll, binary):
                     send(client, thread, case, 1, mock, model, model=slug, effort="none")
                 for case, (mock, model) in cases.items():
                     send(client, threads[case], case, 2, mock, model)
-        with catalog_service(dll, root / "state", cloud, sber, only="studio", port=old_port) as service:
+        with catalog_service(successor or dll, root / "state", cloud, sber, only="studio", port=old_port) as service:
+            if successor is not None:
+                require(service.initial["version"] != initial_build, "Сборка службы не сменилась")
             require(old_route == service.route and path.read_text() == settings, "Изменился адрес или профиль")
             restored, _ = studio.catalog(service, cloud, sber)
             require(restored == aliases, "Имена моделей изменились после перезапуска")

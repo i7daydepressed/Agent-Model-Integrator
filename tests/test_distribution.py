@@ -92,6 +92,7 @@ class DistributionTests(unittest.TestCase):
             "tools/build_desktop.py",
             "Desktop/KeyOwner.swift",
             "tests/check_desktop.py",
+            "tests/check_mac_upgrade.py",
             "tests/DesktopEvent.swift",
             "tests/check_connections.py",
             "tests/check_catalog.py",

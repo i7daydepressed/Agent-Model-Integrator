@@ -58,7 +58,13 @@ internal static class DashboardTests {
     private static async Task CheckAsync() {
         using var service = new ServiceClient();
         var icon = new WindowIcon(Path.Combine(DesktopPaths.ResourcesDirectory, "AMI.png"));
-        var window = new StatusWindow(icon, service, () => _ = service.StartOrStatusAsync(), () => _ = service.StopAsync());
+        int checks = 0;
+        Task<string> Lookup(CancellationToken cancellation) {
+            cancellation.ThrowIfCancellationRequested();
+            return ++checks == 1 ? Task.FromResult("v9.4.1") : Task.FromException<string>(new HttpRequestException());
+        }
+        var window = new StatusWindow(icon, service, () => _ = service.StartOrStatusAsync(),
+            () => _ = service.StopAsync(), Lookup);
         service.Changed += _ => Dispatcher.UIThread.Post(() => window.UpdateStatus(service.Status, service.HasSession));
         window.Show();
         try {
@@ -66,6 +72,8 @@ internal static class DashboardTests {
             await UntilAsync(() => service.Status.State is not (ServiceState.Starting or ServiceState.SlowStart));
             Require(service.Status.State == ServiceState.Ready, service.Status.CheckName);
             Require(await service.RequestAsync("dashboard"), "первое состояние");
+            await UntilAsync(() => Boxes(window).Length == 5);
+            await CheckAboutAsync(window, service, () => checks);
             await UntilAsync(() => Boxes(window).Length == 5);
             Require(Boxes(window).Count(box => box.IsEnabled) == 3, "доступные строки");
             Require(Boxes(window).All(box => box.IsChecked == false), "исходные права");
@@ -227,6 +235,34 @@ internal static class DashboardTests {
             window.Close();
             await service.StopAsync();
         }
+    }
+
+    private static async Task CheckAboutAsync(StatusWindow window, ServiceClient service, Func<int> checks) {
+        Button Section(string name) => window.GetVisualDescendants().OfType<Button>().Single(button =>
+            button.GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text == name));
+        Click(Section("О программе"));
+        await UntilAsync(() => Has(window, "Приложение · ") && Has(window, "Служба · " + service.Status.Version?.Split('+')[0]));
+        Require(checks() == 0, "проверка выпуска без запроса");
+        Click(Find(window, "Проверить обновления"));
+        await UntilAsync(() => Has(window, "Доступна стабильная версия v9.4.1"));
+        HyperlinkButton[] links = window.GetVisualDescendants().OfType<HyperlinkButton>().ToArray();
+        Require(links.Length == 2 && links[0].NavigateUri == new Uri(ReleaseFeed.Home) &&
+            links[1].NavigateUri == new Uri(ReleaseFeed.Home + "/releases/tag/v9.4.1"), "адреса проекта и выпуска");
+        Capture(window, "about-test");
+        Click(Find(window, "Проверить обновления"));
+        await UntilAsync(() => Has(window, "Не удалось проверить обновления"));
+        Require(checks() == 2 && links[1].NavigateUri is null && !links[1].IsVisible &&
+            Has(window, "Приложение · ") && Has(window, "Служба · ") &&
+            await service.RequestAsync("dashboard"), "ошибка GitHub затронула службу");
+        Capture(window, "about-failed");
+        var help = window.GetVisualDescendants().OfType<Expander>().Single();
+        help.IsExpanded = true;
+        await UntilAsync(() => Has(window, "Выберите инструкцию"));
+        Click(Find(window, "Сохранить данные"));
+        Require(Has(window, "останутся на Mac"), "сохранение настроек");
+        Click(Find(window, "Как удалить данные"));
+        Require(Has(window, "удалите только данные AMI") && checks() == 2, "отдельное удаление данных");
+        Click(Section("Подключения"));
     }
 
     private static async Task CheckKeyWindowAsync(StatusWindow window, ServiceClient service) {

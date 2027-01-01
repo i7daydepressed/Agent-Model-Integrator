@@ -200,7 +200,7 @@ def check_profiles(root):
     subprocess.run([shutil.which("dotnet"), runner, "panel"], cwd=panel, env=isolated, timeout=25, check=True)
 
 
-def check_vault(root, dll):
+def check_vault(root, dll, successor=None):
     vault = root / "vault"
     vault.mkdir(mode=0o700)
     host = dll.parent / "Ami.Tests"
@@ -214,6 +214,12 @@ def check_vault(root, dll):
                         PATH=os.defpath, DOTNET_CLI_HOME=str(vault), DOTNET_NOLOGO="1",
                         DOTNET_ROOT=str(Path(shutil.which("dotnet")).resolve().parent),
                         AMI_TEST_UPSTREAM=str(model.server_port))
+        if successor is not None:
+            target = dll.parent / "Next"
+            shutil.copytree(successor.parent, target)
+            subprocess.run(["/usr/bin/codesign", "--force", "-s", "-", "-i", "local.ami.test.first",
+                            target / "Ami.Tests"], check=True)
+            isolated["AMI_TEST_UPGRADE"] = "1"
         subprocess.run([host, "vault-test"], cwd=vault, env=isolated, timeout=45, check=True)
         require(model.calls == 2, "Проверка ответа до и после повторного запуска")
         print("PASS  Два ответа 43 из службы с временной связкой")

@@ -86,9 +86,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def upstream():
+def upstream(port=0):
     """Выдать локальный имитатор с server_port, calls, mode, waiting и cancelled."""
-    with http.server.ThreadingHTTPServer((LOOPBACK, 0), Fixture) as mock:
+    with http.server.ThreadingHTTPServer((LOOPBACK, port), Fixture) as mock:
         mock.calls = 0
         mock.probes = 0
         mock.mode = "ready"

@@ -8,7 +8,7 @@ BUNDLED := /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/C
 APP_SERVER ?= $(if $(wildcard $(BUNDLED)),$(BUNDLED),$(CLI))
 AMI := docker compose exec -T bridge ami
 
-.PHONY: desktop-build test-desktop test-selection
+.PHONY: desktop-build test-desktop test-selection test-mac-upgrade
 .PHONY: help init desktop cli up down restart rebuild status logs health config
 .PHONY: check-secrets check-settings migrate-settings upgrade-check upgrade rollback smoke smoke-tools smoke-search
 .PHONY: test test-unit test-dotnet test-compose test-codex test-upgrade test-ami-upgrade check package
@@ -23,6 +23,9 @@ desktop-build: ## Собрать отдельное приложение без 
 
 test-desktop: ## Проверить окно, службу, профили, ключи и права на изолированном стенде
 	$(PYTHON) -Bu tests/check_desktop.py
+
+test-mac-upgrade: ## Проверить смену двух локальных сборок, возврат, права и четыре чата в тестовом каталоге
+	$(PYTHON) -Bu tests/check_mac_upgrade.py
 
 test-selection: ## Сверить модель, историю и повторы двух сборок Codex на локальных имитаторах macOS
 	@set -eu; stage=$$(mktemp -d); trap 'rm -rf "$$stage"' EXIT; \

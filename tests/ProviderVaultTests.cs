@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -144,7 +145,7 @@ internal static class ProviderVaultTests {
         Require((int?)reply?["usage"]?["total_tokens"] == 7);
     }
 
-    // отдельный экземпляр той же сборки открывает временную связку с нуля
+    // отдельный процесс открывает временную связку с нуля
     private static void CheckInNewProcess(
         string path,
         byte[] password,
@@ -161,6 +162,9 @@ internal static class ProviderVaultTests {
         }
         if (mode == "changed") {
             start.FileName = Path.Combine(Path.GetDirectoryName(start.FileName)!, "Ami.Changed");
+        } else if (mode == "chat" && Environment.GetEnvironmentVariable("AMI_TEST_UPGRADE") == "1") {
+            Require(BuildVersion() == "0.2.0-dev.026.a");
+            start.FileName = Path.Combine(Path.GetDirectoryName(start.FileName)!, "Next", "Ami.Tests");
         }
         start.Environment["AMI_TEST_MODE"] = mode;
         start.ArgumentList.Add("vault-test");
@@ -179,6 +183,9 @@ internal static class ProviderVaultTests {
         }
         Require(child.ExitCode == 0);
     }
+
+    private static string? BuildVersion() => typeof(ServiceChannel).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
 
     private static void ReopenIsolated(string folder) {
         using var input = new BinaryReader(Console.OpenStandardInput());
@@ -212,6 +219,10 @@ internal static class ProviderVaultTests {
                     Require(SHA256.HashData(Encoding.ASCII.GetBytes(value)).SequenceEqual(input.ReadBytes(32)));
                 }
                 if (mode == "chat") {
+                    if (Environment.GetEnvironmentVariable("AMI_TEST_UPGRADE") == "1") {
+                        Require(BuildVersion() == "0.2.0-dev.026.b");
+                        Console.WriteLine("PASS  Вторая тестовая сборка прочитала три записи временной связки");
+                    }
                     CheckAnswerAsync(vault, setup: false).GetAwaiter().GetResult();
                     using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                     Require(MacKeyAccess.RequestAsync("cloudru", limit.Token).GetAwaiter().GetResult() == default);

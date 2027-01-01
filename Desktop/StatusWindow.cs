@@ -30,6 +30,7 @@ internal sealed class StatusWindow : Window {
     private readonly ScrollViewer scroll = new();
     private readonly ProfilePanel profiles;
     private readonly DashboardPanel dashboard;
+    private readonly AboutPanel about;
     private readonly Control[] pages;
     private readonly ServiceClient service;
     private int section;
@@ -41,7 +42,13 @@ internal sealed class StatusWindow : Window {
     private ServiceStatus? previous;
     public bool AllowClose { get; set; }
 
-    public StatusWindow(WindowIcon icon, ServiceClient service, Action check, Action quit) {
+    public StatusWindow(
+        WindowIcon icon,
+        ServiceClient service,
+        Action check,
+        Action quit,
+        Func<CancellationToken, Task<string>>? lookup = null) {
+        about = new AboutPanel(lookup);
         this.service = service;
         profiles = new ProfilePanel(() => service.Status);
         profiles.ProfilesChanged += UpdateProfiles;
@@ -62,7 +69,8 @@ internal sealed class StatusWindow : Window {
         sections = [
             Navigation("Подключения", 0, "M3 4H17V10H3Z M3 14H17V20H3Z M6 7H8 M6 17H8"),
             Navigation("Профили Codex", 1, "M7 6L2 12L7 18 M15 6L20 12L15 18 M13 4L9 20"),
-            Navigation("Ключи", 2, "M9 11A6.5 6.5 0 1 1 13 15L11 17H8V20H5V22H2V18Z M17 7A1 1 0 1 1 15 7A1 1 0 1 1 17 7Z")
+            Navigation("О программе", 2, "M11 2A9 9 0 1 1 10.99 2 M11 10V16 M11 6V8"),
+            Navigation("Ключи", 3, "M9 11A6.5 6.5 0 1 1 13 15L11 17H8V20H5V22H2V18Z M17 7A1 1 0 1 1 15 7A1 1 0 1 1 17 7Z")
         ];
         var profilePage = new StackPanel {
             Spacing = 16,
@@ -73,8 +81,9 @@ internal sealed class StatusWindow : Window {
                     "новые настройки после перезапуска. Выбор модели остаётся в чате.", 13, Muted)
             }
         };
-        pages = [dashboard, profilePage];
+        pages = [dashboard, profilePage, about];
         Closed += (_, _) => {
+            about.Dispose();
             LockKeys();
             sessionOwner.Dispose();
         };
@@ -263,7 +272,7 @@ internal sealed class StatusWindow : Window {
     }
 
     private void Select(int index) {
-        if (index == 2) {
+        if (index == 3) {
             OpenKeys();
             return;
         }
@@ -280,7 +289,7 @@ internal sealed class StatusWindow : Window {
         for (int i = 0; i < sections.Length; i++) {
             sections[i].Background = i == index ? Selected : Brushes.Transparent;
         }
-        title.Text = index == 1 ? "Профили Codex" : "Подключения";
+        title.Text = index switch { 1 => "Профили Codex", 2 => "О программе", _ => "Подключения" };
         scroll.Content = pages[index];
         scroll.Offset = Vector.Zero;
         if (section == 1) {
@@ -422,6 +431,7 @@ internal sealed class StatusWindow : Window {
         bool ready = current.State == ServiceState.Ready;
         state.Foreground = ready ? Accent : Ink;
         version.Text = ready ? $"Версия службы {current.Version?.Split('+', 2)[0]}" : "Версия неизвестна";
+        about.SetService(ready ? current.Version : null);
         if (previous?.State != current.State || (!working && previous?.Dashboard != current.Dashboard)) {
             notice.Text = "";
         }
@@ -445,6 +455,9 @@ internal sealed class StatusWindow : Window {
     }
 
     private string Description(ServiceStatus current) {
+        if (section == 2) {
+            return "Версии на этом Mac и выпуски проекта";
+        }
         if (current.State == ServiceState.Ready) {
             return section switch {
                 1 => "Путь к файлу можно выделить мышью и скопировать.",

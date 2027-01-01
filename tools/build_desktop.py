@@ -13,14 +13,15 @@ from xml.parsers.expat import ExpatError
 
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP_ID = "local.ami.desktop"
-BUNDLE_VERSION = "25.3.4"
+BUNDLE_VERSION = "26.0.0"
+BUILD = "0.2.0-dev.026"
 
 
 def publish(project, output, *, local_keychain=False):
     subprocess.run([
         "dotnet", "publish", project, "-c", "Release", "-r", "osx-arm64",
         f"-p:AmiLocalKeychain={str(local_keychain).lower()}",
-        "-p:InformationalVersion=0.2.0-dev.024.4", "-p:IncludeSourceRevisionInInformationalVersion=false",
+        f"-p:InformationalVersion={BUILD}", "-p:IncludeSourceRevisionInInformationalVersion=false",
         "--self-contained", "true", "--nologo", "-p:DebugType=None", "-p:PublishSingleFile=true", "-o", output,
     ], cwd=ROOT, check=True)
 
@@ -68,7 +69,8 @@ def prepare_helper(helper, helper_id, profile, entitlements, rights_file):
     contents = helper / "Contents"
     contents.mkdir(parents=True)
     info = dict(CFBundleExecutable="ami", CFBundleName="AMIService", CFBundleIdentifier=helper_id,
-                CFBundlePackageType="APPL", CFBundleVersion=BUNDLE_VERSION, LSUIElement=True)
+                CFBundlePackageType="APPL", CFBundleVersion=BUNDLE_VERSION,
+                CFBundleShortVersionString=BUILD.split("-")[0], AMIBuild=BUILD, LSUIElement=True)
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     embedded = contents / "embedded.provisionprofile"
     shutil.copyfile(profile, embedded)
@@ -154,7 +156,8 @@ def build(output, *, identity=None, helper_id=None, helper_profile=None, helper_
                         ROOT / "docs/AMI-monochrome-v3.svg", "--out", icon], check=True)
         info = dict(CFBundleExecutable="ami-desktop", CFBundleIconFile=icon.name,
                     CFBundleName="Agent Model Integrator", CFBundleIdentifier=DESKTOP_ID,
-                    CFBundlePackageType="APPL", CFBundleVersion=BUNDLE_VERSION, LSUIElement=False,
+                    CFBundlePackageType="APPL", CFBundleVersion=BUNDLE_VERSION,
+                    CFBundleShortVersionString=BUILD.split("-")[0], AMIBuild=BUILD, LSUIElement=False,
                     NSHighResolutionCapable=True)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         # подписываем внешнее приложение после всех вложенных компонентов
